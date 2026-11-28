@@ -7,6 +7,7 @@ import React, {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -62,6 +63,10 @@ interface SymbolInfo {
   maxLeverage: number;
 }
 
+interface RefreshOptions {
+  force?: boolean;
+}
+
 interface TradingDataContextType {
   // Data
   positions: Position[];
@@ -78,7 +83,12 @@ interface TradingDataContextType {
   lastRefresh: number | null;
   
   // Actions
-  refreshAll: () => Promise<void>;
+  /**
+   * Refresh positions/orders/account/symbol info for the selected account + active symbol.
+   * Pass `{ force: true }` after a mutation (place/close/cancel/SL-TP) to bypass the client and
+   * server caches and the throttle, so the UI reflects the change instead of a cached snapshot.
+   */
+  refreshAll: (options?: RefreshOptions) => Promise<void>;
   setActiveSymbol: (symbol: string) => void;
   activeSymbol: string;
 }
@@ -211,20 +221,28 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
   // Refs for deduplication
   const fetchInProgress = useRef<string | null>(null);
   const lastFetchTime = useRef({ key: '', at: 0 });
+  // Sequence number of the latest refresh. Within one scope a newer (e.g. forced, post-mutation)
+  // request must win over an older in-flight one.
+  const requestSeqRef = useRef(0);
+  // Which account the positions/orders/accountDetails state currently belongs to
+  const dataAccountIdRef = useRef<string | null>(null);
   const MIN_FETCH_INTERVAL = 1000; // 1 second between fetches
   
   // Derived: existing position for active symbol
-  const existingPosition = positions.find(p => p.symbol === activeSymbol) || null;
+  const existingPosition = useMemo(
+    () => positions.find(p => p.symbol === activeSymbol) || null,
+    [positions, activeSymbol]
+  );
   
   // ============================================================================
   // Fetch Functions
   // ============================================================================
   
-  const fetchPositions = useCallback(async (account: TradingAccount): Promise<Position[]> => {
+  const fetchPositions = useCallback(async (account: TradingAccount, force = false): Promise<Position[]> => {
     const cacheKey = `positions-${account._id}`;
     
     let promise = DATA_PROMISE_CACHE.get(cacheKey) as Promise<Position[]> | undefined;
-    if (promise) return promise;
+    if (promise && !force) return promise;
     
     promise = (async () => {
       try {
@@ -275,11 +293,11 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     return promise;
   }, []);
   
-  const fetchOrders = useCallback(async (account: TradingAccount): Promise<Order[]> => {
+  const fetchOrders = useCallback(async (account: TradingAccount, force = false): Promise<Order[]> => {
     const cacheKey = `orders-${account._id}`;
     
     let promise = DATA_PROMISE_CACHE.get(cacheKey) as Promise<Order[]> | undefined;
-    if (promise) return promise;
+    if (promise && !force) return promise;
     
     promise = (async () => {
       try {
@@ -336,7 +354,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     return promise;
   }, []);
   
-  const fetchAccountDetails = useCallback(async (account: TradingAccount, symbol: string): Promise<{
+  const fetchAccountDetails = useCallback(async (account: TradingAccount, symbol: string, force = false): Promise<{
     accountDetails: AccountDetails | null;
     symbolInfo: SymbolInfo;
     position: Position | null;
@@ -346,8 +364,8 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
       const accountCacheKey = `funds-${account._id}`;
       const now = Date.now();
 
-      // Check stale-while-revalidate cache first
-      const cached = ACCOUNT_DETAILS_CACHE.get(accountCacheKey);
+      // Check stale-while-revalidate cache first (skipped on forced refresh)
+      const cached = force ? undefined : ACCOUNT_DETAILS_CACHE.get(accountCacheKey);
       if (cached && (now - cached.timestamp) < ACCOUNT_CACHE_TTL) {
         // Fresh cache - return immediately
         return {
@@ -361,7 +379,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
       const hasStaleData = cached && (now - cached.timestamp) < ACCOUNT_CACHE_STALE_TTL;
 
       let promise = DATA_PROMISE_CACHE.get(accountCacheKey) as Promise<{ accountDetails: AccountDetails | null; symbolInfo: SymbolInfo; position: Position | null }> | undefined;
-      if (promise) {
+      if (promise && !force) {
         // Already fetching - return stale data if available, otherwise wait
         if (hasStaleData) {
           return { accountDetails: cached.data, symbolInfo: DEFAULT_SYMBOL_INFO, position: null };
@@ -504,7 +522,8 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
   // Fetch all trading data in a single aggregated call (for Binance)
   const fetchTradingSummary = useCallback(async (
     account: TradingAccount,
-    symbol: string
+    symbol: string,
+    force = false
   ): Promise<{
     asOf: number;
     positions: Position[];
@@ -516,7 +535,8 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     const now = Date.now();
 
     // Check cache first
-    const cached = SUMMARY_CACHE.get(cacheKey);
+    // A forced refresh after a mutation must not be served a snapshot
+    const cached = force ? undefined : SUMMARY_CACHE.get(cacheKey);
     if (cached && (now - cached.timestamp) < SUMMARY_CACHE_TTL) {
       return {
         asOf: cached.asOf,
@@ -536,7 +556,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
       symbolInfo: SymbolInfo;
     }> | undefined;
 
-    if (promise) {
+    if (promise && !force) {
       // Return cached data while waiting if available
       if (cached) {
         return {
@@ -556,18 +576,16 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
           params: {
             accountId: account._id,
             symbol,
+            // Ask the server to skip its short-lived response cache
+            ...(force ? { fresh: 1 } : {}),
           },
         });
 
         const data = response.data;
         if (!data?.success) {
-          return {
-            asOf: 0,
-            positions: [],
-            orders: [],
-            accountDetails: null,
-            symbolInfo: DEFAULT_SYMBOL_INFO,
-          };
+          // Surface the failure instead of returning empty lists, which the UI would
+          // render as "no positions / no orders" (TA-030).
+          throw new Error(data?.error || 'Failed to load trading summary');
         }
 
         // Transform positions
@@ -663,8 +681,14 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
         }
 
         return { positions, orders, accountDetails, symbolInfo, asOf };
+      } catch (err) {
+        // Don't let a failed request be re-served to callers for the next few seconds
+        if (DATA_PROMISE_CACHE.get(cacheKey) === promise) DATA_PROMISE_CACHE.delete(cacheKey);
+        throw err;
       } finally {
-        setTimeout(() => DATA_PROMISE_CACHE.delete(cacheKey), SUMMARY_CACHE_TTL);
+        setTimeout(() => {
+          if (DATA_PROMISE_CACHE.get(cacheKey) === promise) DATA_PROMISE_CACHE.delete(cacheKey);
+        }, SUMMARY_CACHE_TTL);
       }
     })();
 
@@ -678,35 +702,34 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
   // Local Storage Persistence
   // ============================================================================
 
-  // Hydrate from local storage on mount or account/symbol change
+  // On account change: replace (never merge) account-scoped data with that account's cached
+  // positions/orders, or empty lists. Keeping the previous account's data when the new one
+  // had no cache showed (and let the panel close) A's positions under B (TA-003).
+  // Funds and rules must come from the scoped summary, never local storage.
+  const selectedAccountId = selectedAccount?._id ?? null;
   useEffect(() => {
-    if (!selectedAccount) return;
+    dataAccountIdRef.current = selectedAccountId;
+    setLastRefresh(null);
+    setError(null);
+    setAccountDetails(null);
+    if (!selectedAccountId) return;
 
-    const accountId = selectedAccount._id;
-    const cacheKey = `spikeyCoins_tradingData_${accountId}`;
-    
-    // Load cached data immediately
     const cachedData = localCache.get<{
       positions: Position[];
       orders: Order[];
-      accountDetails: AccountDetails | null;
-      symbolInfo: SymbolInfo;
-    }>(cacheKey);
-
-    if (cachedData) {
-      setPositions(cachedData.positions || []);
-      setOrders(cachedData.orders || []);
-      // Funds and rules must come from the scoped summary, never local storage.
-    }
-  }, [selectedAccount, selectedAccount?._id, activeSymbol]);
+    }>(`spikeyCoins_tradingData_${selectedAccountId}`);
+    setPositions(cachedData?.positions || []);
+    setOrders(cachedData?.orders || []);
+  }, [selectedAccountId]);
 
   // Save to local storage whenever data changes
   useEffect(() => {
-    if (!selectedAccount) return;
+    if (!selectedAccountId) return;
+    // Only persist data that belongs to the selected account
+    if (dataAccountIdRef.current !== selectedAccountId) return;
 
-    const accountId = selectedAccount._id;
-    const cacheKey = `spikeyCoins_tradingData_${accountId}`;
-    
+    const cacheKey = `spikeyCoins_tradingData_${selectedAccountId}`;
+
     // Debounce save slightly to avoid thrashing
     const timeoutId = setTimeout(() => {
       localCache.set(cacheKey, {
@@ -718,7 +741,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     }, 500);
 
     return () => clearTimeout(timeoutId);
-  }, [positions, orders, accountDetails, selectedAccount, selectedAccount?._id]);
+  }, [positions, orders, accountDetails, selectedAccountId]);
 
   // Save symbol info separately
   useEffect(() => {
@@ -780,7 +803,8 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
   // Main Refresh
   // ============================================================================
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (options: RefreshOptions = {}) => {
+    const { force = false } = options;
     const requestScope = scopeKey;
     if (currentScope.current !== requestScope) return;
     if (!selectedAccount) {
@@ -804,9 +828,15 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
 
     // Prevent duplicate fetches
     const now = Date.now();
-    if (fetchInProgress.current === requestScope) return;
-    if (lastFetchTime.current.key === requestScope && now - lastFetchTime.current.at < MIN_FETCH_INTERVAL) return;
+    // A forced refresh (after a mutation) skips the dedupe/throttle: an in-flight request may
+    // predate the change (TA-025).
+    if (!force) {
+      if (fetchInProgress.current === requestScope) return;
+      if (lastFetchTime.current.key === requestScope && now - lastFetchTime.current.at < MIN_FETCH_INTERVAL) return;
+    }
 
+    const seq = ++requestSeqRef.current;
+    const isLatest = () => currentScope.current === requestScope && requestSeqRef.current === seq;
     fetchInProgress.current = requestScope;
     lastFetchTime.current = { key: requestScope, at: now };
     setLoading(true);
@@ -815,8 +845,9 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     try {
       // Use aggregated endpoint for Binance accounts (single API call instead of 3)
       if (selectedAccount.accountType === 'binance' && activeSymbol) {
-        const summaryData = await fetchTradingSummary(selectedAccount, activeSymbol);
-        if (currentScope.current !== requestScope) return;
+        const summaryData = await fetchTradingSummary(selectedAccount, activeSymbol, force);
+        if (!isLatest()) return;
+        dataAccountIdRef.current = selectedAccount._id;
         setDataScope({ accountId: selectedAccount._id, symbol: activeSymbol, asOf: summaryData.asOf });
 
         setPositions(summaryData.positions);
@@ -826,12 +857,13 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
       } else {
         // Fallback to separate calls for non-Binance accounts or when no symbol
         const [positionsData, ordersData, detailsData] = await Promise.all([
-          fetchPositions(selectedAccount),
-          fetchOrders(selectedAccount),
-          activeSymbol ? fetchAccountDetails(selectedAccount, activeSymbol) : Promise.resolve({ accountDetails: null, symbolInfo: DEFAULT_SYMBOL_INFO, position: null }),
+          fetchPositions(selectedAccount, force),
+          fetchOrders(selectedAccount, force),
+          activeSymbol ? fetchAccountDetails(selectedAccount, activeSymbol, force) : Promise.resolve({ accountDetails: null, symbolInfo: DEFAULT_SYMBOL_INFO, position: null }),
         ]);
 
-        if (currentScope.current !== requestScope) return;
+        if (!isLatest()) return;
+        dataAccountIdRef.current = selectedAccount._id;
         // Fallback endpoints do not supply verified symbol rules/source freshness.
         setDataScope(null);
         setAccountDetails(detailsData.accountDetails);
@@ -848,14 +880,16 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
 
       setLastRefresh(Date.now());
     } catch (err) {
-      if (currentScope.current !== requestScope) return;
+      if (!isLatest()) return;
       setDataScope(null);
       const errorMessage = err instanceof Error ? err.message : 'Failed to fetch trading data';
       setError(errorMessage);
       console.error('TradingDataContext refresh error:', err);
     } finally {
-      if (fetchInProgress.current === requestScope) fetchInProgress.current = null;
-      if (currentScope.current === requestScope) setLoading(false);
+      if (requestSeqRef.current === seq && fetchInProgress.current === requestScope) {
+        fetchInProgress.current = null;
+      }
+      if (isLatest()) setLoading(false);
     }
   }, [scopeKey, selectedAccount, activeSymbol, isLoggedIn, authLoading, fetchPositions, fetchOrders, fetchAccountDetails, fetchTradingSummary]);
   
@@ -874,7 +908,11 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
   // Context Value
   // ============================================================================
   
-  const value: TradingDataContextType = {
+  const visibleScope =
+    dataScope?.accountId === selectedAccount?._id && dataScope?.symbol === activeSymbol && isLoggedIn && !authLoading
+      ? dataScope
+      : null;
+  const value = useMemo<TradingDataContextType>(() => ({
     positions,
     orders,
     accountDetails,
@@ -883,11 +921,11 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
     loading,
     error,
     lastRefresh,
-    dataScope: dataScope?.accountId === selectedAccount?._id && dataScope?.symbol === activeSymbol && isLoggedIn && !authLoading ? dataScope : null,
+    dataScope: visibleScope,
     refreshAll,
     setActiveSymbol,
     activeSymbol,
-  };
+  }), [positions, orders, accountDetails, symbolInfo, existingPosition, loading, error, lastRefresh, visibleScope, refreshAll, activeSymbol]);
   
   return (
     <TradingDataContext.Provider value={value}>

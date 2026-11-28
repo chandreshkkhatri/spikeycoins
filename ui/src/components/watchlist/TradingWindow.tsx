@@ -306,6 +306,18 @@ export function useTradingWindow({
       setMinQty(contextSymbolInfo.minQty || 0);
       setMinNotional(contextSymbolInfo.minNotional || 0);
       setExchangeMaxLeverage(Number.isFinite(contextSymbolInfo.maxLeverage) ? contextSymbolInfo.maxLeverage : 1);
+      // The one-shot leverage sync can run before the symbol's real max leverage is known
+      // (it starts from a default/cached value). Clamp whenever the exchange max drops below
+      // the selected leverage so we never submit more than the symbol allows (TA-016).
+      const exchangeMax = contextSymbolInfo.maxLeverage;
+      if (Number.isFinite(exchangeMax) && exchangeMax > 0) {
+        setOrderForm((prev) => {
+          const current = parseFloat(prev.leverage);
+          return Number.isFinite(current) && current > exchangeMax
+            ? { ...prev, leverage: String(exchangeMax) }
+            : prev;
+        });
+      }
     }
 
     // Sync last refresh time
@@ -1393,9 +1405,10 @@ export function useTradingWindow({
 
       onOrderPlaced();
       setOrderRefreshTrigger((prev) => prev + 1); // Trigger refresh of positions/orders tabs
-      // Refresh open orders and position data to update chart lines
+      // Refresh open orders and position data to update chart lines. Forced: bypass the
+      // throttle and caches so the new order/position shows up (TA-025).
       setTimeout(() => {
-        contextRefreshAll();
+        contextRefreshAll({ force: true });
       }, 1000);
 
       if (response.data.warnings && response.data.warnings.length > 0) {
@@ -1873,7 +1886,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
               size="sm"
               className="h-7 text-xs"
               onClick={() => {
-                contextRefreshAll();
+                contextRefreshAll({ force: true });
                 syncPriceToCurrent();
               }}
               disabled={!selectedAccount || isRefreshingDetails}

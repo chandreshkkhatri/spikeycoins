@@ -109,6 +109,8 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     orders: contextOrders,
     accountDetails: contextAccountDetails,
     refreshAll: contextRefreshAll,
+    error: contextError,
+    lastRefresh: contextLastRefresh,
   } = useTradingData();
 
   const HISTORY_PAGE_SIZE = 50;
@@ -379,7 +381,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
       handleSlTpInputChange(posSymbol, type === "SL" ? "slQty" : "tpQty", "");
 
       // Refresh to show new order
-      fetchData();
+      fetchData({ force: true });
       alert(`${type} order placed successfully`);
     } catch (err: any) {
       console.error(`Failed to place ${type}:`, err);
@@ -412,8 +414,9 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     }
   }, [contextPositions]);
 
-  // fetchData now only fetches history data — positions/orders come from context
-  const fetchData = useCallback(async () => {
+  // fetchData now only fetches history data — positions/orders come from context.
+  // Pass { force: true } after a mutation so the context bypasses its throttle and caches.
+  const fetchData = useCallback(async (options: { force?: boolean } = {}) => {
     if (!selectedAccount) return;
 
     // For positions and orders tabs, data comes from TradingDataContext.
@@ -421,7 +424,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     if (activeTab === "positions" || activeTab === "orders") {
       setLoading(true);
       try {
-        await contextRefreshAll();
+        await contextRefreshAll({ force: options.force });
       } finally {
         // Small delay so the spinner is visible even if refresh is instant
         setTimeout(() => setLoading(false), 400);
@@ -581,9 +584,16 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
           symbol: orderSymbol,
         },
       });
-      fetchData();
-    } catch (err) {
+    } catch (err: unknown) {
       console.error("Failed to cancel order:", err);
+      // Previously silent: the user could believe an entry order was gone when it wasn't (TA-031)
+      const e = err as { response?: { data?: { error?: string; details?: string } }; message?: string };
+      alert(
+        `Failed to cancel order: ${e.response?.data?.details || e.response?.data?.error || e.message || "Unknown error"}`
+      );
+    } finally {
+      // Refresh either way so the list reflects the exchange, not our assumption
+      fetchData({ force: true });
     }
   };
 
@@ -751,7 +761,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
       await api.post("/orders/place", orderData);
 
       // Refresh positions
-      fetchData();
+      fetchData({ force: true });
     } catch (err: any) {
       console.error("Failed to close position:", err);
       alert(
@@ -785,8 +795,6 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
         });
       }
 
-      // Refresh positions
-      fetchData();
     } catch (err: any) {
       console.error("Failed to close all positions:", err);
       alert(
@@ -796,6 +804,8 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
       );
     } finally {
       setClosingPosition(null);
+      // Refresh even on failure: some positions may already be closed
+      fetchData({ force: true });
     }
   };
 
@@ -830,12 +840,26 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
             variant="ghost"
             size="icon"
             className="h-8 w-8"
-            onClick={fetchData}
+            onClick={() => fetchData({ force: true })}
             disabled={loading}
+            aria-label="Refresh"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </Button>
         </div>
+
+        {/* Refresh failures used to be invisible, so stale (or empty) data looked current (TA-030) */}
+        {contextError && activeTab !== "history" && (
+          <div
+            role="alert"
+            className="px-3 py-1.5 text-xs border-b bg-amber-500/10 text-amber-700 dark:text-amber-400"
+          >
+            Couldn&apos;t refresh positions/orders: {contextError}.{" "}
+            {contextLastRefresh
+              ? `Showing data from ${new Date(contextLastRefresh).toLocaleTimeString()}.`
+              : "Data shown may be outdated."}
+          </div>
+        )}
 
         {/* Positions Tab */}
         <TabsContent value="positions" className="m-0 p-0">
