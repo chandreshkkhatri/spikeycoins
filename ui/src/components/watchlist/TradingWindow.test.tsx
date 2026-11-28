@@ -4,7 +4,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/__tests__/test-utils";
 import api from "@/lib/api";
-import TradingWindow from "./TradingWindow";
+import TradingWindow, { validateSlTpSides } from "./TradingWindow";
 
 const createDefaultTradingData = () => ({
   orders: [],
@@ -581,5 +581,116 @@ describe("TradingWindow", () => {
       expect(leverageSlider).toHaveAttribute("aria-valuemax", "7");
       expect(leverageSlider).toHaveAttribute("aria-valuenow", "7");
     });
+  });
+  // --- Terminal audit regressions (docs/TERMINAL_AUDIT.md) ---
+
+  it("TA-001: clears quantity and SL/TP when the symbol changes", async () => {
+    const user = userEvent.setup();
+
+    seedManualOrderEntry();
+    const { rerender } = renderTradingWindow();
+
+    const { quantityInput, stopLossInput, takeProfitInput } = await fillManualLimitOrder(user, {
+      quantity: "1.5",
+      stopLoss: "19000",
+      takeProfit: "21000",
+    });
+    expect(quantityInput.value).toBe("1.5");
+
+    rerender(<TradingWindow {...baseProps} symbol="ETHUSDT" currentPrice={3000} />);
+
+    // Cleared, not carried over. The mocked context still describes BTCUSDT, so the form
+    // must also not re-size from it: it waits for verified funds/rules for ETHUSDT.
+    await waitFor(() => {
+      expect(quantityInput.value).toBe("");
+      expect(stopLossInput.value).toBe("");
+      expect(takeProfitInput.value).toBe("");
+    });
+  });
+
+  it("TA-010: blocks a BUY whose stop loss is above the entry price", async () => {
+    const user = userEvent.setup();
+
+    seedManualOrderEntry();
+    renderTradingWindow();
+
+    await fillManualLimitOrder(user, { price: "20000", stopLoss: "20500" });
+    await user.click(screen.getByRole("button", { name: /buy btcusdt/i }));
+
+    expect(
+      await screen.findByText("Stop Loss 20500 must be below the limit price 20000 for a BUY order")
+    ).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("TA-010: flipping BUY to SELL clears SL/TP so a long-side stop can't reach a short", async () => {
+    const user = userEvent.setup();
+
+    seedManualOrderEntry();
+    renderTradingWindow();
+
+    const { stopLossInput, takeProfitInput } = await fillManualLimitOrder(user, {
+      stopLoss: "19000",
+      takeProfit: "21000",
+    });
+
+    await user.click(screen.getByRole("button", { name: /^sell$/i }));
+
+    expect(stopLossInput.value).toBe("");
+    expect(takeProfitInput.value).toBe("");
+
+    await user.click(screen.getByRole("button", { name: /sell btcusdt/i }));
+    expect(
+      await screen.findByText("Stop Loss is mandatory for risk management")
+    ).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("TA-011: shows the server's error detail when an SL retry fails", async () => {
+    const user = userEvent.setup();
+
+    postSpy
+      .mockResolvedValueOnce({
+        data: { success: true, warnings: [{ type: "sl_failed", message: "SL leg failed" }] },
+      })
+      .mockRejectedValueOnce({
+        message: "Request failed with status code 400",
+        response: { data: { error: "Order would immediately trigger." } },
+      });
+
+    seedManualOrderEntry();
+    renderTradingWindow();
+
+    await fillManualLimitOrder(user, { stopLoss: "19000" });
+    await user.click(screen.getByRole("button", { name: /buy btcusdt/i }));
+    await user.click(await screen.findByRole("button", { name: /retry sl\/tp orders/i }));
+
+    expect(
+      await screen.findByText("Retry failed for: SL: Order would immediately trigger.")
+    ).toBeInTheDocument();
+  });
+});
+describe("validateSlTpSides", () => {
+  const base = { entryPrice: 100, entryLabel: "limit", takeProfit: "" };
+
+  it.each([
+    ["BUY", "95", "", null],
+    ["BUY", "105", "", "Stop Loss 105 must be below the limit price 100 for a BUY order"],
+    ["BUY", "100", "", "Stop Loss 100 must be below the limit price 100 for a BUY order"],
+    ["SELL", "105", "", null],
+    ["SELL", "95", "", "Stop Loss 95 must be above the limit price 100 for a SELL order"],
+    ["BUY", "95", "110", null],
+    ["BUY", "95", "90", "Take Profit 90 must be above the limit price 100 for a BUY order"],
+    ["SELL", "105", "110", "Take Profit 110 must be below the limit price 100 for a SELL order"],
+    ["BUY", "95", "-5", "Please enter a valid Take Profit price, or leave it empty"],
+    ["BUY", "", "", "Stop Loss is mandatory for risk management"],
+  ] as const)("%s SL=%s TP=%s", (side, stopLoss, takeProfit, expected) => {
+    expect(validateSlTpSides({ ...base, side, stopLoss, takeProfit })).toBe(expected);
+  });
+
+  it("refuses to validate without a live entry price", () => {
+    expect(
+      validateSlTpSides({ ...base, side: "BUY", stopLoss: "95", entryPrice: 0 })
+    ).toMatch(/Live price unavailable/);
   });
 });

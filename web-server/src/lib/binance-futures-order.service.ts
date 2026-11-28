@@ -192,11 +192,21 @@ export async function placeFuturesOrderWithRisk(
     }
   }
 
-  const roundedQuantity = roundToPrecision(
-    binanceOrderParams.quantity,
-    quantityPrecision,
-    stepSize,
-  );
+  // closePosition conditional orders (e.g. SL/TP retry after a MARKET entry) close the
+  // whole position and must NOT carry a quantity — Binance rejects the combination.
+  const isClosePosition = binanceOrderParams.closePosition === true;
+  if (
+    isClosePosition &&
+    !["STOP_MARKET", "TAKE_PROFIT_MARKET"].includes(binanceOrderParams.type)
+  ) {
+    throw new Error(
+      `closePosition is only supported for STOP_MARKET / TAKE_PROFIT_MARKET orders (got ${binanceOrderParams.type}).`,
+    );
+  }
+
+  const roundedQuantity = isClosePosition
+    ? 0
+    : roundToPrecision(binanceOrderParams.quantity, quantityPrecision, stepSize);
   const roundedPrice = binanceOrderParams.price
     ? roundToPrecision(binanceOrderParams.price, pricePrecision)
     : undefined;
@@ -204,52 +214,58 @@ export async function placeFuturesOrderWithRisk(
     ? roundToPrecision(binanceOrderParams.stopPrice, pricePrecision)
     : undefined;
 
-  if (roundedQuantity <= 0) {
-    throw new Error(
-      `Order quantity after rounding is ${roundedQuantity}. Quantity must be greater than 0. ` +
-      `Try increasing the position size. Minimum quantity: ${minQty}`,
-    );
+  if (isClosePosition && !roundedStopPrice) {
+    throw new Error(`${binanceOrderParams.type} with closePosition requires a stopPrice.`);
   }
 
-  if (minQty > 0 && roundedQuantity < minQty) {
-    throw new Error(
-      `Order quantity ${roundedQuantity} is less than minimum ${minQty} for ${orderParams.symbol}. ` +
-      `Please increase the position size to at least ${minQty}.`,
-    );
-  }
+  if (!isClosePosition) {
+    if (roundedQuantity <= 0) {
+      throw new Error(
+        `Order quantity after rounding is ${roundedQuantity}. Quantity must be greater than 0. ` +
+        `Try increasing the position size. Minimum quantity: ${minQty}`,
+      );
+    }
 
-  if (minNotional > 0) {
-    let notionalPrice = roundedPrice || binanceOrderParams.price || 0;
+    if (minQty > 0 && roundedQuantity < minQty) {
+      throw new Error(
+        `Order quantity ${roundedQuantity} is less than minimum ${minQty} for ${orderParams.symbol}. ` +
+        `Please increase the position size to at least ${minQty}.`,
+      );
+    }
 
-    if (!notionalPrice && binanceOrderParams.type === "MARKET") {
-      try {
-        notionalPrice = await binanceService.getFuturesMarkPrice(
-          orderParams.symbol,
-        );
-      } catch {
+    if (minNotional > 0) {
+      let notionalPrice = roundedPrice || binanceOrderParams.price || 0;
+
+      if (!notionalPrice && binanceOrderParams.type === "MARKET") {
+        try {
+          notionalPrice = await binanceService.getFuturesMarkPrice(
+            orderParams.symbol,
+          );
+        } catch {
+          throw new Error(
+            `Cannot validate notional value for MARKET order: unable to fetch current price for ${orderParams.symbol}. ` +
+              `Please try a LIMIT order instead or check your connection.`
+          );
+        }
+      }
+
+      if (notionalPrice <= 0) {
         throw new Error(
-          `Cannot validate notional value for MARKET order: unable to fetch current price for ${orderParams.symbol}. ` +
-            `Please try a LIMIT order instead or check your connection.`
+          `Invalid price (${notionalPrice}) for notional validation. Cannot place order for ${orderParams.symbol}.`
         );
       }
-    }
 
-    if (notionalPrice <= 0) {
-      throw new Error(
-        `Invalid price (${notionalPrice}) for notional validation. Cannot place order for ${orderParams.symbol}.`
-      );
-    }
-
-    const notional = roundedQuantity * notionalPrice;
-    if (notional < minNotional) {
-      throw new Error(
-        `Order notional value ${notional.toFixed(2)} is below minimum ${minNotional} for ${
-          orderParams.symbol
-        }. ` +
-          `Required quantity at current price: ${(minNotional / notionalPrice).toFixed(
-            quantityPrecision
-          )}`
-      );
+      const notional = roundedQuantity * notionalPrice;
+      if (notional < minNotional) {
+        throw new Error(
+          `Order notional value ${notional.toFixed(2)} is below minimum ${minNotional} for ${
+            orderParams.symbol
+          }. ` +
+            `Required quantity at current price: ${(minNotional / notionalPrice).toFixed(
+              quantityPrecision
+            )}`
+        );
+      }
     }
   }
 
@@ -257,7 +273,7 @@ export async function placeFuturesOrderWithRisk(
     symbol: binanceOrderParams.symbol,
     side: binanceOrderParams.side,
     type: binanceOrderParams.type,
-    quantity: roundedQuantity,
+    ...(isClosePosition ? {} : { quantity: roundedQuantity }),
   };
 
   if (binanceOrderParams.type === "LIMIT") {

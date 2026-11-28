@@ -137,9 +137,13 @@ router.post(
       result = await upstoxClient.placeOrder(orderParams as UpstoxPlaceOrderParams);
     } else if (account.accountType === "binance") {
       // Detect trading segment from metadata, or infer from order params
-      // If leverage, stopLoss, or takeProfit is set, it's a futures order
+      // If leverage, stopLoss, takeProfit or closePosition is set, it's a futures order
+      // (closePosition comes from SL/TP retries, which carry no leverage/SL/TP fields).
       const hasFuturesParams =
-        orderParams.leverage || orderParams.stopLoss || orderParams.takeProfit;
+        orderParams.leverage ||
+        orderParams.stopLoss ||
+        orderParams.takeProfit ||
+        orderParams.closePosition === true;
       const tradingSegment =
         account.metadata?.tradingSegment ||
         (hasFuturesParams ? "usdm" : "spot");

@@ -363,5 +363,52 @@ describe("binance-futures-order.service", () => {
       const result = await placeFuturesOrderWithRisk(mockService, params);
       expect(result.roundedQuantity).toBe(0.124);
     });
+
+    // Regression for TA-011: SL/TP retry after a MARKET entry sends closePosition with no
+    // quantity. It used to crash in roundToPrecision(undefined) with a 500.
+    it("places a closePosition STOP_MARKET without a quantity (SL retry path)", async () => {
+      const mockService = makeMockBinanceService();
+      const result = await placeFuturesOrderWithRisk(mockService, {
+        symbol: "BTCUSDT",
+        side: "SELL",
+        type: "STOP_MARKET",
+        stopPrice: 60000.123,
+        closePosition: true,
+      });
+
+      expect(mockService.placeFuturesAlgoOrder).toHaveBeenCalledTimes(1);
+      const algoParams = vi.mocked(mockService.placeFuturesAlgoOrder).mock.calls[0][0];
+      expect(algoParams).toMatchObject({
+        symbol: "BTCUSDT",
+        side: "SELL",
+        type: "STOP_MARKET",
+        triggerPrice: 60000.12,
+        closePosition: true,
+      });
+      expect(algoParams.quantity).toBeUndefined();
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+      expect(mockService.cancelFuturesSlTpOrders).not.toHaveBeenCalled();
+      expect(result.slError).toBeNull();
+    });
+
+    it("rejects closePosition on non-conditional order types", async () => {
+      const mockService = makeMockBinanceService();
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "SELL", type: "MARKET", closePosition: true,
+        }),
+      ).rejects.toThrow(/closePosition is only supported/);
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+    });
+
+    it("rejects closePosition without a stopPrice", async () => {
+      const mockService = makeMockBinanceService();
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "SELL", type: "STOP_MARKET", closePosition: true,
+        }),
+      ).rejects.toThrow(/requires a stopPrice/);
+      expect(mockService.placeFuturesAlgoOrder).not.toHaveBeenCalled();
+    });
   });
 });
