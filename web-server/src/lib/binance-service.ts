@@ -213,7 +213,7 @@ export class BinanceService extends BinanceClientBase {
   getFuturesUserDataStreamUrl(listenKey: string): string {
     const baseWs = this.testnet
       ? "wss://stream.binancefuture.com"
-      : "wss://fstream.binance.com";
+      : "wss://fstream.binance.com/private";
     return `${baseWs}/ws/${listenKey}`;
   }
 

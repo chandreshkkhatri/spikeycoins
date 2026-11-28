@@ -95,7 +95,7 @@ class BinanceOrderMonitor {
   private readonly RECONNECT_MAX_ATTEMPTS = 50; // After 50 failures, hibernate
   private readonly RECONNECT_HIBERNATE_MS = 30 * 60 * 1000; // 30 minutes
   private reconnectAttempts: Map<string, number> = new Map(); // accountId -> attempt count
-  private readonly WS_BASE_URL = "wss://fstream.binance.com";
+  private readonly WS_BASE_URL = "wss://fstream.binance.com/private";
   private readonly WS_TESTNET_URL = "wss://stream.binancefuture.com";
 
   /**

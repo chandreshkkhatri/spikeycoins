@@ -86,7 +86,7 @@ Each service wraps its SDK:
 
 **File**: [web-server/src/lib/binance-price-service.ts](../web-server/src/lib/binance-price-service.ts)
 
-Connects to `wss://fstream.binance.com/ws/!ticker@arr` (Binance Futures), streaming all symbols' 24hr price tickers in real-time.
+Connects to `wss://fstream.binance.com/market/ws/!ticker@arr` (Binance Futures routed market stream), streaming all symbols' 24hr price tickers in real-time.
 
 **Reconnection Logic**:
 - Infinite retry on WebSocket close

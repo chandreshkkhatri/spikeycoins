@@ -39,9 +39,9 @@ class BinanceWebSocketService {
 
   // WebSocket URLs according to Binance documentation
   private readonly SPOT_WS_URL = "wss://stream.binance.com:9443/ws";
-  private readonly FUTURES_WS_URL = "wss://fstream.binance.com/ws";
+  private readonly FUTURES_WS_URL = "wss://fstream.binance.com/market/ws";
   private readonly SPOT_TESTNET_WS_URL = "wss://testnet.binance.vision/ws";
-  private readonly FUTURES_TESTNET_WS_URL = "wss://stream.binancefuture.com/ws";
+  private readonly FUTURES_TESTNET_WS_URL = "wss://stream.binancefuture.com/market/ws";
 
   /**
    * Initialize WebSocket connection
