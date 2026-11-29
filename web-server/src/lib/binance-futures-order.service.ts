@@ -32,6 +32,7 @@ export function validateStopPrice(
   markPrice: number,
   side: "BUY" | "SELL",
   orderType: "SL" | "TP",
+  referenceLabel: string = "current",
 ): { valid: boolean; error?: string } {
   const isLong = side === "BUY";
   const tolerance = 0.001;
@@ -40,26 +41,26 @@ export function validateStopPrice(
     if (isLong && stopPrice >= markPrice * (1 - tolerance)) {
       return {
         valid: false,
-        error: `Stop Loss (${stopPrice}) must be below current price (${markPrice}) for LONG positions`,
+        error: `Stop Loss (${stopPrice}) must be below ${referenceLabel} price (${markPrice}) for LONG positions`,
       };
     }
     if (!isLong && stopPrice <= markPrice * (1 + tolerance)) {
       return {
         valid: false,
-        error: `Stop Loss (${stopPrice}) must be above current price (${markPrice}) for SHORT positions`,
+        error: `Stop Loss (${stopPrice}) must be above ${referenceLabel} price (${markPrice}) for SHORT positions`,
       };
     }
   } else {
     if (isLong && stopPrice <= markPrice * (1 + tolerance)) {
       return {
         valid: false,
-        error: `Take Profit (${stopPrice}) must be above current price (${markPrice}) for LONG positions`,
+        error: `Take Profit (${stopPrice}) must be above ${referenceLabel} price (${markPrice}) for LONG positions`,
       };
     }
     if (!isLong && stopPrice >= markPrice * (1 - tolerance)) {
       return {
         valid: false,
-        error: `Take Profit (${stopPrice}) must be below current price (${markPrice}) for SHORT positions`,
+        error: `Take Profit (${stopPrice}) must be below ${referenceLabel} price (${markPrice}) for SHORT positions`,
       };
     }
   }
@@ -303,6 +304,43 @@ export async function placeFuturesOrderWithRisk(
     cleanOrderParams.closePosition = true;
   }
 
+  // --- Validate SL/TP BEFORE placing the entry (TA-013) -------------------------------
+  // Previously the entry was placed first and an invalid SL only produced a warning, leaving
+  // a live position with no stop. Reject the whole order instead. LIMIT entries are also
+  // checked against their limit price: an SL that is valid vs mark but on the wrong side of
+  // the limit price would fire as soon as the order fills.
+  const isLimitOrder = orderParams.type === "LIMIT";
+  const roundedSL = stopLoss && stopLoss > 0 ? roundToPrecision(stopLoss, pricePrecision) : null;
+  const roundedTP = takeProfit && takeProfit > 0 ? roundToPrecision(takeProfit, pricePrecision) : null;
+
+  let markPrice: number | null = null;
+  if (roundedSL !== null || roundedTP !== null) {
+    try {
+      markPrice = await binanceService.getFuturesMarkPrice(orderParams.symbol);
+      console.log(
+        `[Orders/Place] Current mark price for ${orderParams.symbol}: ${markPrice}`,
+      );
+    } catch (priceErr) {
+      // Without a mark price we can't pre-validate; Binance still rejects an SL/TP that would
+      // trigger immediately, which surfaces as an sl_failed/tp_failed warning.
+      console.warn("Could not fetch mark price for validation:", priceErr);
+    }
+
+    const references: Array<{ price: number; label: string }> = [];
+    if (markPrice !== null) references.push({ price: markPrice, label: "current" });
+    if (isLimitOrder && roundedPrice) references.push({ price: roundedPrice, label: "limit" });
+
+    for (const ref of references) {
+      for (const [kind, value] of [["SL", roundedSL], ["TP", roundedTP]] as const) {
+        if (value === null) continue;
+        const validation = validateStopPrice(value, ref.price, orderParams.side, kind, ref.label);
+        if (!validation.valid) {
+          throw new Error(`${validation.error}. Order not placed.`);
+        }
+      }
+    }
+  }
+
   console.log("Placing Binance futures order:", cleanOrderParams);
 
   const isConditionalOrder = [
@@ -333,127 +371,61 @@ export async function placeFuturesOrderWithRisk(
   let slError: string | null = null;
   let tpError: string | null = null;
 
-  let markPrice: number | null = null;
-  if (stopLoss || takeProfit) {
-    try {
-      markPrice = await binanceService.getFuturesMarkPrice(
-        orderParams.symbol,
-      );
-      console.log(
-        `[Orders/Place] Current mark price for ${orderParams.symbol}: ${markPrice}`,
-      );
-    } catch (priceErr) {
-      console.warn(
-        "Could not fetch mark price for validation:",
-        priceErr,
-      );
-    }
-  }
-
-  const isLimitOrder = orderParams.type === "LIMIT";
+  // LIMIT entries get quantity-based reduce-only SL/TP sized to this order, and leave any
+  // existing protection alone (the limit may never fill, and the existing position keeps its
+  // own stops). Other entries use whole-position (closePosition) stops; Binance allows one per
+  // direction, so the existing closePosition stop *of the same kind* is replaced, and only when
+  // a new one of that kind was requested. Stop entry orders and quantity-based stops are never
+  // touched (TA-013).
   const useQuantityBased = isLimitOrder;
+  const slTpSide = orderParams.side === "BUY" ? "SELL" : "BUY";
 
-  if (stopLoss || takeProfit) {
-    try {
-      const slTpSide = orderParams.side === "BUY" ? "SELL" : "BUY";
-      const cancelResults = await binanceService.cancelFuturesSlTpOrders(
-        orderParams.symbol,
-        slTpSide,
-      );
-      if (cancelResults.length > 0) {
-        console.log(
-          `[Orders/Place] Cancelled ${cancelResults.length} existing SL/TP orders for ${orderParams.symbol}`,
+  const placeProtectiveOrder = async (
+    kind: "SL" | "TP",
+    triggerPrice: number,
+  ): Promise<string | null> => {
+    const type = kind === "SL" ? "STOP_MARKET" : "TAKE_PROFIT_MARKET";
+    const label = kind === "SL" ? "Stop Loss" : "Take Profit";
+
+    if (!useQuantityBased) {
+      try {
+        const cancelResults = await binanceService.cancelFuturesSlTpOrders(
+          orderParams.symbol,
+          slTpSide,
+          { types: [type], closePositionOnly: true },
         );
+        if (cancelResults.length > 0) {
+          console.log(
+            `[Orders/Place] Replaced ${cancelResults.length} existing ${label} order(s) for ${orderParams.symbol}`,
+          );
+        }
+      } catch (cancelErr) {
+        console.warn(`Could not cancel existing ${label} orders:`, cancelErr);
       }
-    } catch (cancelErr) {
-      console.warn("Could not cancel existing SL/TP orders:", cancelErr);
     }
+
+    const params: Record<string, unknown> = {
+      symbol: orderParams.symbol,
+      side: slTpSide,
+      type,
+      stopPrice: triggerPrice,
+    };
+    if (useQuantityBased) {
+      params.quantity = roundedQuantity;
+      params.reduceOnly = true;
+    } else {
+      params.closePosition = true;
+    }
+
+    const result = await placeSLTPWithRetry(binanceService, params, label);
+    return result.success ? null : result.error || "Unknown error";
+  };
+
+  if (roundedSL !== null) {
+    slError = await placeProtectiveOrder("SL", roundedSL);
   }
-
-  if (stopLoss && stopLoss > 0) {
-    const slSide = orderParams.side === "BUY" ? "SELL" : "BUY";
-    const roundedSL = roundToPrecision(stopLoss, pricePrecision);
-
-    if (markPrice !== null) {
-      const validation = validateStopPrice(
-        roundedSL,
-        markPrice,
-        orderParams.side,
-        "SL",
-      );
-      if (!validation.valid) {
-        slError = validation.error || "Invalid stop loss price";
-        console.warn("Stop loss validation failed:", slError);
-      }
-    }
-
-    if (!slError) {
-      const slOrderParams: Record<string, unknown> = {
-        symbol: orderParams.symbol,
-        side: slSide,
-        type: "STOP_MARKET",
-        stopPrice: roundedSL,
-      };
-
-      if (useQuantityBased) {
-        slOrderParams.quantity = roundedQuantity;
-        slOrderParams.reduceOnly = true;
-      } else {
-        slOrderParams.closePosition = true;
-      }
-
-      const slResult = await placeSLTPWithRetry(
-        binanceService,
-        slOrderParams,
-        "Stop Loss",
-      );
-      if (!slResult.success) {
-        slError = slResult.error || "Unknown error";
-      }
-    }
-  }
-
-  if (takeProfit && takeProfit > 0) {
-    const tpSide = orderParams.side === "BUY" ? "SELL" : "BUY";
-    const roundedTP = roundToPrecision(takeProfit, pricePrecision);
-
-    if (markPrice !== null) {
-      const validation = validateStopPrice(
-        roundedTP,
-        markPrice,
-        orderParams.side,
-        "TP",
-      );
-      if (!validation.valid) {
-        tpError = validation.error || "Invalid take profit price";
-        console.warn("Take profit validation failed:", tpError);
-      }
-    }
-
-    if (!tpError) {
-      const tpOrderParams: Record<string, unknown> = {
-        symbol: orderParams.symbol,
-        side: tpSide,
-        type: "TAKE_PROFIT_MARKET",
-        stopPrice: roundedTP,
-      };
-
-      if (useQuantityBased) {
-        tpOrderParams.quantity = roundedQuantity;
-        tpOrderParams.reduceOnly = true;
-      } else {
-        tpOrderParams.closePosition = true;
-      }
-
-      const tpResult = await placeSLTPWithRetry(
-        binanceService,
-        tpOrderParams,
-        "Take Profit",
-      );
-      if (!tpResult.success) {
-        tpError = tpResult.error || "Unknown error";
-      }
-    }
+  if (roundedTP !== null) {
+    tpError = await placeProtectiveOrder("TP", roundedTP);
   }
 
   return {

@@ -172,8 +172,12 @@ export class BinanceService extends BinanceClientBase {
     return this.futuresService.getFuturesSlTpOrders(symbol);
   }
 
-  async cancelFuturesSlTpOrders(symbol: string, side?: "BUY" | "SELL") {
-    return this.futuresService.cancelFuturesSlTpOrders(symbol, side);
+  async cancelFuturesSlTpOrders(
+    symbol: string,
+    side?: "BUY" | "SELL",
+    filter?: Parameters<BinanceFuturesService["cancelFuturesSlTpOrders"]>[2],
+  ) {
+    return this.futuresService.cancelFuturesSlTpOrders(symbol, side, filter);
   }
 
   async getFuturesMarkPrice(symbol: string): Promise<number> {
