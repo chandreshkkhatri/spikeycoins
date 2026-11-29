@@ -69,7 +69,7 @@ router.get(
   "/",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { accountId } = req.query;
+    const { accountId } = req.query as Record<string, string | undefined>;
     const invalid = invalidWatchlistInput({ accountId });
     if (invalid) return res.status(400).json({ error: invalid });
 
@@ -148,7 +148,7 @@ router.get(
   "/symbols",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { watchlistId, accountId, marketType, noCreate } = req.query;
+    const { watchlistId, accountId, marketType, noCreate } = req.query as Record<string, string | undefined>;
     const invalid = invalidWatchlistInput({ watchlistId, accountId, marketType });
     if (invalid) return res.status(400).json({ error: invalid });
 
@@ -344,7 +344,7 @@ router.delete(
   "/symbols",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { watchlistId, symbol, accountId, marketType } = req.query;
+    const { watchlistId, symbol, accountId, marketType } = req.query as Record<string, string | undefined>;
     const invalid = invalidWatchlistInput({ watchlistId, accountId, marketType, symbol });
     if (invalid) return res.status(400).json({ error: invalid });
 

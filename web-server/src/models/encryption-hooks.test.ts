@@ -22,13 +22,17 @@ describe("credential encryption hooks", () => {
     mongoose.set("bufferCommands", previousBuffering);
   });
 
+  // The only acceptable failure is the missing connection *after* the hooks ran. A hook
+  // that breaks (e.g. calling a removed `next()` on Mongoose 9) fails differently.
+  const NO_CONNECTION = /before initial connection/;
+
   const isCiphertext = (v: unknown) => typeof v === "string" && /^[0-9a-f]{32}:[0-9a-f]+$/.test(v);
 
   it("encrypts apiKey/apiSecret on save", async () => {
     const doc = new Account({
       userId: "u1", accountType: "binance", accountName: "Main", apiKey: "PLAIN-KEY", apiSecret: "PLAIN-SECRET",
     });
-    await expect(doc.save()).rejects.toThrow(); // no connection: fails *after* the pre hooks
+    await expect(doc.save()).rejects.toThrow(NO_CONNECTION); // fails *after* the pre hooks
     const raw = doc.toObject({ getters: false }) as { apiKey: string; apiSecret: string };
     expect(isCiphertext(raw.apiKey)).toBe(true);
     expect(isCiphertext(raw.apiSecret)).toBe(true);
@@ -38,12 +42,12 @@ describe("credential encryption hooks", () => {
 
   it("encrypts credentials in findOneAndUpdate updates ($set and top-level)", async () => {
     const q1 = Account.findOneAndUpdate({ _id: new mongoose.Types.ObjectId() }, { $set: { apiKey: "K1" } });
-    await expect(q1.exec()).rejects.toThrow();
+    await expect(q1.exec()).rejects.toThrow(NO_CONNECTION);
     const u1 = q1.getUpdate() as { $set: { apiKey: string } };
     expect(decrypt(u1.$set.apiKey)).toBe("K1");
 
     const q2 = Account.findOneAndUpdate({ _id: new mongoose.Types.ObjectId() }, { apiSecret: "S2" });
-    await expect(q2.exec()).rejects.toThrow();
+    await expect(q2.exec()).rejects.toThrow(NO_CONNECTION);
     const u2 = q2.getUpdate() as Record<string, unknown>;
     const secret = (u2.apiSecret ?? (u2.$set as Record<string, unknown> | undefined)?.apiSecret) as string;
     expect(decrypt(secret)).toBe("S2");
@@ -51,7 +55,7 @@ describe("credential encryption hooks", () => {
 
   it("encrypts sensitive app-config values on save", async () => {
     const doc = new AppConfig({ key: "k", sensitive: true, value: { apiKey: "A", note: "keep" } });
-    await expect(doc.save()).rejects.toThrow();
+    await expect(doc.save()).rejects.toThrow(NO_CONNECTION);
     const value = (doc.toObject() as { value: { apiKey: string; note: string } }).value;
     expect(isCiphertext(value.apiKey)).toBe(true);
     expect(decrypt(value.apiKey)).toBe("A");
