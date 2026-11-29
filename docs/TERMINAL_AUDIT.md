@@ -45,10 +45,10 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-012** | **Spot accounts drop the mandatory SL/TP** without any warning, and the UI reports success. | `orders.ts:187-233` | ✅ |
 | **TA-013** | **Old SL/TP orders are never cancelled.** The cancellation filters algo orders on `type` instead of `orderType`, so old stops pile up. For non-algo orders, cancellation runs *before* the new SL/TP is validated, so an invalid new SL removes the existing stop. It also cancels the TP when no new TP was sent. | `binance-futures.service.ts:465`, `binance-futures-order.service.ts:343-405` | ✅ |
 | **TA-014** | **`lastPrice` is set to the entry price and never updated.** SL/TP checks therefore compare against entry: a long in profit can't move its SL to break-even. The LIMIT-close price also defaults to entry. | `TradingPanelTabs.tsx:401`, `:337-354`, `:638` | ✅ |
-| **TA-015** | **Stop Market and Take Profit Mkt have no trigger-price input.** `stopPrice` is sent as NaN, and TP-market sends no trigger price at all. | `TradingWindow.tsx:2021-2022`, `:1210-1212` | 🟥 |
+| **TA-015** | **Stop Market and Take Profit Mkt have no trigger-price input.** `stopPrice` is sent as NaN, and TP-market sends no trigger price at all. | `TradingWindow.tsx:2021-2022`, `:1210-1212` | ✅ |
 | **TA-016** | **Symbol info and leverage go stale after a symbol switch,** because of the refresh throttle in TA-003. If a leverage above the symbol's maximum is sent and Binance rejects it, the backend logs and continues, so the order fills at the account's existing leverage. | `trading-data-context.tsx:797`, `TradingWindow.tsx:465-502`, `binance-futures-order.service.ts:190` | ✅ |
 | **TA-017** | **First-mount quantity is sized from a fake $1000 balance at 1x,** then locked in by the guard. Later leverage changes never resize it. | `TradingWindow.tsx:1095-1118` | ✅ |
-| **TA-018** | **Reduce-only/closing orders still require a new SL.** This can leave an orphaned `closePosition` stop behind, or trigger a spurious `sl_failed`. (PLAUSIBLE) | `TradingWindow.tsx:1147` | 🟥 |
+| **TA-018** | **Reduce-only/closing orders still require a new SL.** This can leave an orphaned `closePosition` stop behind, or trigger a spurious `sl_failed`. (PLAUSIBLE) | `TradingWindow.tsx:1147` | ✅ |
 
 ## 3. High — data sync and watchlist
 
@@ -68,8 +68,8 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-031** | **Cancel order has no confirmation, no pending state and no error message.** | `TradingPanelTabs.tsx:574-588` | 🟨 |
 | **TA-032** | **Close and SL/TP qty inputs are keyed by symbol only and never re-synced.** In hedge mode, LONG and SHORT positions share the same inputs. | `TradingPanelTabs.tsx:633-648`, `:256-265` | ✅ |
 | **TA-033** | **Close All stops at the first failure** without reporting which positions were already closed. | `TradingPanelTabs.tsx:775-796` | 🟨 |
-| **TA-034** | **Order-history responses aren't checked against the current account.** A late response can overwrite another account's history. | `TradingPanelTabs.tsx:436-545` | 🟥 |
-| **TA-035** | **Dust positions can't be closed.** The min-notional check is applied to reduce-only orders, which Binance exempts. (PLAUSIBLE) | `binance-futures-order.service.ts:216-246` | 🟥 |
+| **TA-034** | **Order-history responses aren't checked against the current account.** A late response can overwrite another account's history. | `TradingPanelTabs.tsx:436-545` | ✅ |
+| **TA-035** | **Dust positions can't be closed.** The min-notional check is applied to reduce-only orders, which Binance exempts. (PLAUSIBLE) | `binance-futures-order.service.ts:216-246` | ✅ |
 | **TA-036** | **SL/TP orders placed with `closePosition` are dropped when orders are normalised,** so their coverage isn't counted and a duplicate SL/TP is allowed. (PLAUSIBLE) | `trading.ts:124-140`, `orders.ts:60-72` | ✅ |
 
 ## 4. Charts and market feeds
@@ -167,6 +167,11 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | 2026-11-29 | TA-032 | Close quantity inputs remember the position size they were seeded from. An untouched input re-seeds when the size changes, and a close larger than the position is capped to it. **Still open:** hedge mode (LONG+SHORT on one symbol) shares inputs; the backend has no `positionSide` support. | `TradingPanelTabs.test.tsx` ×2 |
 | 2026-11-29 | TA-036 | Algo-order normalisation in `/trading/summary` and `/orders` keeps `closePosition`/`reduceOnly`, so whole-position stops count as coverage. | `trading.test.ts` |
 | 2026-11-29 | TA-041, TA-042 | Fixed upstream in the `MarketDepth` rewrite: reconnect watchdog; grouping without the rounded `1/tickSize` factor, with asks rounded up. | upstream `MarketDepth.test.tsx` |
+
+| 2026-11-29 | TA-015 | Fail closed: Stop Market / Take Profit Mkt are removed from the type selector (and rejected at submit) until the form has a trigger-price input. | `TradingWindow.test.tsx` |
+| 2026-11-29 | TA-018 | Reduce-only orders skip the mandatory-SL and SL/TP-side checks and are sent without `stopLoss`/`takeProfit`, so closing a position no longer attaches a new protective stop. | `TradingWindow.test.tsx` |
+| 2026-11-29 | TA-034 | Order/trade-history results are applied only if they belong to the newest history request (account + timeframe + page). | `TradingPanelTabs.test.tsx` |
+| 2026-11-29 | TA-035 | Reduce-only orders skip the MIN_NOTIONAL check (Binance exempts them), so dust positions can be closed. | `binance-futures-order.service.test.ts` ×2 |
 
 **Deploy note (TA-072):** before deploying, make sure production sets `JWT_SECRET` and `SESSION_SECRET`, or the server will not start. The local `.env` does not set `JWT_SECRET`. If production didn't either, every access token so far was signed with a secret that is in the repository, so anyone could have forged a token for any user. Treat that as a possible exposure. Rotating `JWT_SECRET` only invalidates 30-minute access tokens; refresh tokens are random values stored in the DB, so sessions recover on the next refresh.
 
