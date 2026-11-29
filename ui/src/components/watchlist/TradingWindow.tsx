@@ -1916,7 +1916,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
             {/* Existing Position Warning */}
             {existingPosition && (
               <div className="existing-position-warning">
-                <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+                <AlertTriangle className="h-4 w-4 shrink-0" />
                 <div className="flex-1">
                   <span className="font-medium">
                     Existing {existingPosition.size > 0 ? "LONG" : "SHORT"} position
@@ -2307,7 +2307,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
 
               {/* Column 3: Config & Account Info */}
               <div className="unified-form-sidebar">
-                <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-sm">
+                <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-xs">
                   <div className="font-medium text-muted-foreground mb-2 text-[1rem]">
                     Config
                   </div>
@@ -2526,7 +2526,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
 
                 {/* Account Details */}
                 {!dataReadinessReason && accountDetails && (
-                  <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-sm">
+                  <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-xs">
                     <div className="font-medium text-muted-foreground mb-1 text-[1rem]">
                       Account Info
                     </div>

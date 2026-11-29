@@ -1611,7 +1611,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
         {/* Default Symbol Notice */}
         {isDefaultSymbol && (
           <div className="flex items-center gap-2 rounded-lg border border-amber-200/50 bg-amber-50/80 px-4 py-2.5 text-sm text-amber-700 dark:border-amber-900/30 dark:bg-amber-950/30 dark:text-amber-200">
-            <AlertCircle size={16} className="flex-shrink-0" />
+            <AlertCircle size={16} className="shrink-0" />
             <span>
               No symbol selected. Showing default chart for{" "}
               <strong className="font-semibold">BTC/USDT</strong>
@@ -1620,7 +1620,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
         )}
 
         {/* Timeframe Controls */}
-        <div className="rounded-xl border border-border/50 bg-card/80 p-3 shadow-sm backdrop-blur-sm">
+        <div className="rounded-xl border border-border/50 bg-card/80 p-3 shadow-xs backdrop-blur-xs">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-3">
               <Button
@@ -1757,7 +1757,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
               return (
                 <div
                   key={timeframe.interval}
-                  className={`flex flex-col overflow-hidden rounded-xl border border-border/50 bg-card shadow-sm transition-all hover:border-border hover:shadow-md ${autoScale && !isChartCollapsed ? "h-[350px]" : "h-auto"
+                  className={`flex flex-col overflow-hidden rounded-xl border border-border/50 bg-card shadow-xs transition-all hover:border-border hover:shadow-md ${autoScale && !isChartCollapsed ? "h-[350px]" : "h-auto"
                     }`}
                 >
                   <div
@@ -1842,7 +1842,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
 
                       {/* Historical data loading indicator */}
                       {loadingHistoryCharts[timeframe.index] && (
-                        <div className="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1.5 bg-background/90 px-2 py-1 rounded shadow-sm pointer-events-none">
+                        <div className="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-1.5 bg-background/90 px-2 py-1 rounded shadow-xs pointer-events-none">
                           <div className="h-3 w-3 animate-spin rounded-full border-2 border-primary border-t-transparent"></div>
                           <span className="text-[10px] text-muted-foreground">Loading history...</span>
                         </div>

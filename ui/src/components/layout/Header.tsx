@@ -64,7 +64,7 @@ export function Header() {
   }, []);
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-border/60 bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
+    <header className="sticky top-0 z-50 w-full border-b border-border/60 bg-background/85 backdrop-blur-sm supports-backdrop-filter:bg-background/70">
       <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-2 px-3 md:px-6">
         <div className="flex items-center gap-3">
           <button
@@ -116,7 +116,7 @@ export function Header() {
               key={item.href}
               href={item.href}
               className={`flex items-center gap-2 px-3 py-2 rounded-md transition-colors hover:bg-muted/60 hover:text-foreground ${(pathname === item.href || pathname?.startsWith(`${item.href}/`))
-                ? "bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
+                ? "bg-primary text-primary-foreground shadow-xs hover:bg-primary/90"
                 : "text-muted-foreground"
                 }`}
             >
@@ -275,7 +275,7 @@ export function Header() {
               href={item.href}
               onClick={() => setOpen(false)}
               className={`flex items-center gap-2 rounded-md px-3 py-2 transition-colors hover:bg-muted/60 hover:text-foreground ${pathname === item.href
-                ? "bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
+                ? "bg-primary text-primary-foreground shadow-xs hover:bg-primary/90"
                 : "text-muted-foreground"
                 }`}
             >

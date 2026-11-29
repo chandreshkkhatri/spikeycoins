@@ -854,10 +854,10 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   };
 
   return (
-    <div className="w-full bg-card rounded-md border shadow-sm">
+    <div className="w-full bg-card rounded-md border shadow-xs">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <div className="flex items-center justify-between px-2 border-b overflow-x-auto">
-          <TabsList className="h-12 bg-transparent p-0 rounded-none flex-shrink-0">
+          <TabsList className="h-12 bg-transparent p-0 rounded-none shrink-0">
             <TabsTrigger
               value="positions"
               className="data-[state=active]:bg-transparent data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none px-4 py-2 text-base"
@@ -938,7 +938,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                       <Button
                         variant="destructive"
                         size="sm"
-                        className="h-8 text-sm px-3 shadow-sm hover:brightness-110 transition-all"
+                        className="h-8 text-sm px-3 shadow-xs hover:brightness-110 transition-all"
                         onClick={handleCloseAllPositions}
                         disabled={closingPosition !== null}
                       >
@@ -1192,7 +1192,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           <Button
                             variant="destructive"
                             size="sm"
-                            className="h-8 text-sm px-3 shadow-sm hover:brightness-110 transition-all"
+                            className="h-8 text-sm px-3 shadow-xs hover:brightness-110 transition-all"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleClosePosition(pos.symbol, "MARKET");
@@ -1204,7 +1204,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-8 text-sm px-3 border-orange-500 text-orange-500 hover:bg-orange-500 hover:text-white shadow-sm transition-all"
+                            className="h-8 text-sm px-3 border-orange-500 text-orange-500 hover:bg-orange-500 hover:text-white shadow-xs transition-all"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleClosePosition(pos.symbol, "LIMIT");

@@ -71,7 +71,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
   // mounted; a progress bar shows instead (TA-024). The skeleton now renders on mobile too.
   if (loading && watchlistItems.length === 0) {
     return (
-      <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
+      <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-xs">
         <div className="grid h-full grid-cols-1 md:grid-cols-[320px_1fr]">
           <div className="h-full flex flex-col border-r border-border bg-card overflow-hidden">
             {/* Skeleton Header */}
@@ -130,7 +130,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
 
   if (accounts.length === 0 || !selectedAccount) {
     return (
-      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card p-8 text-center shadow-sm">
+      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card p-8 text-center shadow-xs">
         <div className="flex flex-col items-center gap-4">
           <h3 className="text-xl font-semibold text-foreground">
             Trading Panel
@@ -196,7 +196,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
                 }
               }}
               placeholder="Search..."
-              className="flex-1 h-8 bg-transparent border-none text-sm focus:outline-none placeholder:text-muted-foreground"
+              className="flex-1 h-8 bg-transparent border-none text-sm focus:outline-hidden placeholder:text-muted-foreground"
             />
             <Button
               size="icon"
@@ -319,7 +319,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
               value={newWatchlistName}
               onChange={(e) => setNewWatchlistName(e.target.value)}
               placeholder="Watchlist Name"
-              className="h-8 flex-1 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="h-8 flex-1 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === "Enter") createWatchlist();
@@ -437,7 +437,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
   );
 
   return (
-    <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
+    <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-xs">
       {/* Desktop View */}
       <div className="hidden h-full md:grid md:grid-cols-[320px_1fr]">
         {renderWatchlistContent()}
@@ -449,7 +449,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
       {/* Mobile View */}
       <div className="flex h-full flex-col md:hidden relative">
         <div
-          className="flex items-center justify-between border-b border-border bg-card p-4 shadow-sm z-20 relative cursor-pointer hover:bg-accent/50 transition-colors"
+          className="flex items-center justify-between border-b border-border bg-card p-4 shadow-xs z-20 relative cursor-pointer hover:bg-accent/50 transition-colors"
           onClick={() => setIsMobileWatchlistOpen(!isMobileWatchlistOpen)}
         >
           <div className="flex items-center gap-2">
