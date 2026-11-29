@@ -41,7 +41,6 @@ export function toUpstoxDate(value: string | undefined): string | undefined {
 }
 
 // Helper function for retrying requests
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fetchWithRetry = async (
   url: string,
   config: AxiosRequestConfig,
