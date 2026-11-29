@@ -87,7 +87,7 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-048** | **With the 2000-candle cap, a history page is discarded right after it's fetched,** and the view jumps. | `MultiTimeframeChart.tsx:1040-1059` | ✅ |
 | **TA-049** | **The loading spinner gets stuck** when the user presses Refresh or changes a timeframe during the initial load. | `MultiTimeframeChart.tsx:501,1265` | ✅ |
 | **TA-050** | **The Binance ticker gives up after 5 tries (~15s).** If the first connect fails, callbacks are never registered. No stale-feed indicator exists anywhere. | `binance-websocket.ts:31,252-263`, `useWatchlist.ts:330-357` | ✅ |
-| **TA-051** | **Chart fetches bypass the `api` client's token refresh.** They use raw `fetch` with the localStorage token. | `MultiTimeframeChart.tsx:842,947` | 🟥 |
+| **TA-051** | **Chart fetches bypass the `api` client's token refresh.** They use raw `fetch` with the localStorage token. | `MultiTimeframeChart.tsx:842,947` | ✅ |
 | **TA-052** | **The backend candle cache has no testnet key and no row limit** for queries starting at 0. | `historical-data.ts` | ✅ |
 | **TA-053** | **Minor chart issues:** no ResizeObserver; charts built twice on mount; the countdown interval is rebuilt on every price tick; `chart-cache.ts` promises escape its try/catch. | various | 🟥 |
 
@@ -185,6 +185,8 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | 2026-11-29 | TA-074 | Watchlist routes validate `accountId` (string), `watchlistId`/`:id` (ObjectId, so 400 instead of a CastError 500), `marketType` (slug), `symbol` (pattern), `name` (1–50 chars, trimmed) and `symbols[]` (≤500). Symbol items are reduced to the known string fields. | `watchlist.test.ts` ×5 |
 
 | 2026-11-29 | TA-024 | The full skeleton is shown only when there is nothing to show yet, and now renders on mobile (it was `hidden` below `md`). Watchlist switches keep the layout, and therefore the TradingWindow with its form, chart and sockets, mounted, with a progress bar. Account switches still clear the list (so another account's symbols are never shown) and show the skeleton. | `Watchlist.test.tsx` ×2, `useWatchlist.test.tsx` |
+
+| 2026-11-29 | TA-051 | Chart data (`fetchChartData`, `fetchHistoricalData`) goes through the shared `api` client, so an expired token is refreshed and the request retried. The server's error text (e.g. "Rate limited by Binance") is still shown. | `MultiTimeframeChart.test.tsx` (tests moved from `fetch` stubs to `api.get`) |
 
 **Deploy note (TA-072):** before deploying, make sure production sets `JWT_SECRET` and `SESSION_SECRET`, or the server will not start. The local `.env` does not set `JWT_SECRET`. If production didn't either, every access token so far was signed with a secret that is in the repository, so anyone could have forged a token for any user. Treat that as a possible exposure. Rotating `JWT_SECRET` only invalidates 30-minute access tokens; refresh tokens are random values stored in the DB, so sessions recover on the next refresh.
 
