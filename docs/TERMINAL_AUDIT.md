@@ -81,10 +81,10 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-042** | **Order-book grouping breaks for tick sizes ≥10** (groups by NaN), and asks are rounded down like bids, which crosses the book. | `MarketDepth.tsx:36-38` | ✅ |
 | **TA-043** | **The backend candle cache stores the still-forming candle as final.** The cached, frozen last candle is then served to 1m candle-close refreshes and to history loads. | `historical-data.ts:208-222,281-288` | ✅ |
 | **TA-044** | **History loads can stitch on an older, disconnected block of cached candles.** No gap check is made between the cache and `toDate`, so days can silently disappear. | `historical-data.ts:139,191-202` | ✅ |
-| **TA-045** | **Live-candle bucketing uses fixed UTC epochs.** This is wrong for 1w (Binance weeks open on Monday), 1M, and all Upstox IST sessions. | `MultiTimeframeChart.tsx:194,321,352` | 🟥 |
-| **TA-046** | **Every candle close re-fetches every chart** and snaps them all back to the present. | `MultiTimeframeChart.tsx:1126-1145` | 🟥 |
-| **TA-047** | **A late `loadMoreHistory` response can be applied to a chart after its timeframe changed.** The symbol guard compares two values from the same closure, so it never fails. | `MultiTimeframeChart.tsx:999-1059` | 🟥 |
-| **TA-048** | **With the 2000-candle cap, a history page is discarded right after it's fetched,** and the view jumps. | `MultiTimeframeChart.tsx:1040-1059` | 🟥 |
+| **TA-045** | **Live-candle bucketing uses fixed UTC epochs.** This is wrong for 1w (Binance weeks open on Monday), 1M, and all Upstox IST sessions. | `MultiTimeframeChart.tsx:194,321,352` | ✅ |
+| **TA-046** | **Every candle close re-fetches every chart** and snaps them all back to the present. | `MultiTimeframeChart.tsx:1126-1145` | ✅ |
+| **TA-047** | **A late `loadMoreHistory` response can be applied to a chart after its timeframe changed.** The symbol guard compares two values from the same closure, so it never fails. | `MultiTimeframeChart.tsx:999-1059` | ✅ |
+| **TA-048** | **With the 2000-candle cap, a history page is discarded right after it's fetched,** and the view jumps. | `MultiTimeframeChart.tsx:1040-1059` | ✅ |
 | **TA-049** | **The loading spinner gets stuck** when the user presses Refresh or changes a timeframe during the initial load. | `MultiTimeframeChart.tsx:501,1265` | ✅ |
 | **TA-050** | **The Binance ticker gives up after 5 tries (~15s).** If the first connect fails, callbacks are never registered. No stale-feed indicator exists anywhere. | `binance-websocket.ts:31,252-263`, `useWatchlist.ts:330-357` | 🟨 |
 | **TA-051** | **Chart fetches bypass the `api` client's token refresh.** They use raw `fetch` with the localStorage token. | `MultiTimeframeChart.tsx:842,947` | 🟥 |
@@ -172,6 +172,10 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | 2026-11-29 | TA-018 | Reduce-only orders skip the mandatory-SL and SL/TP-side checks and are sent without `stopLoss`/`takeProfit`, so closing a position no longer attaches a new protective stop. | `TradingWindow.test.tsx` |
 | 2026-11-29 | TA-034 | Order/trade-history results are applied only if they belong to the newest history request (account + timeframe + page). | `TradingPanelTabs.test.tsx` |
 | 2026-11-29 | TA-035 | Reduce-only orders skip the MIN_NOTIONAL check (Binance exempts them), so dust positions can be closed. | `binance-futures-order.service.test.ts` ×2 |
+
+| 2026-11-29 | TA-045 | New `getCandlePeriod()`: weekly candles align to Monday 00:00 UTC, monthly to calendar months; intraday/daily keep epoch alignment. Used for live-candle bucketing and countdowns. (Upstox IST sessions remain part of the Upstox work.) | `MultiTimeframeChart.test.tsx` ×3 |
+| 2026-11-29 | TA-046 | A candle close refreshes only the slots whose candle closed. The fresh page is merged into the series (older loaded history is kept), the view is kept unless the user was at the live edge, and the refresh takes a per-chart load token. | `MultiTimeframeChart.test.tsx` (pinned clock) |
+| 2026-11-29 | TA-047, TA-048 | `loadMoreHistory` applies a page only if the chart's load token, object and timeframe are unchanged, and merges into the series' current data. At the 2000-candle cap it keeps the newest of the *fetched* candles that fit (adjusting the view by what was kept) and stops paging, instead of discarding the page just fetched. Fixed by code review; the scroll-driven loader isn't covered by the chart stub. | — |
 
 **Deploy note (TA-072):** before deploying, make sure production sets `JWT_SECRET` and `SESSION_SECRET`, or the server will not start. The local `.env` does not set `JWT_SECRET`. If production didn't either, every access token so far was signed with a secret that is in the repository, so anyone could have forged a token for any user. Treat that as a possible exposure. Rotating `JWT_SECRET` only invalidates 30-minute access tokens; refresh tokens are random values stored in the DB, so sessions recover on the next refresh.
 
