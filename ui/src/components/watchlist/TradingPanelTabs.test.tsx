@@ -109,4 +109,37 @@ describe("TradingPanelTabs position actions", () => {
     await waitFor(() => expect(post).toHaveBeenCalled());
     expect(post.mock.calls[0][1]).toMatchObject({ quantity: 2 });
   });
+
+  // TA-034: a slow history response for the previous account must not replace the new one
+  it("drops a late order-history response for the previous account", async () => {
+    const user = userEvent.setup();
+    tradingData.positions = [];
+    const held: Record<string, (value: unknown) => void> = {};
+    vi.spyOn(api, "get").mockImplementation(((url: string) => {
+      const accountId = new URL(url, "http://x").searchParams.get("accountId") || "";
+      const isOrders = url.includes("order-history");
+      if (accountId === "acc-1") {
+        return new Promise((resolve) => { held[isOrders ? "orders" : "trades"] = resolve; });
+      }
+      return Promise.resolve({
+        data: isOrders
+          ? { success: true, orders: [{ id: "b1", symbol: "ETHUSDT", side: "BUY", type: "LIMIT", status: "FILLED", time: 1 }] }
+          : { success: true, trades: [] },
+      });
+    }) as typeof api.get);
+
+    const accountB = { ...account, _id: "acc-2", accountName: "Second" };
+    const { rerender } = renderWithProviders(<TradingPanelTabs selectedAccount={account} />);
+    await user.click(screen.getByRole("tab", { name: /history/i }));
+    await waitFor(() => expect(held.orders).toBeDefined());
+
+    rerender(<TradingPanelTabs selectedAccount={accountB} />);
+    await waitFor(() => expect(screen.getByText("Order History (1)")).toBeInTheDocument());
+
+    // Now account A's older request finally answers with three orders
+    held.orders({ data: { success: true, orders: [1, 2, 3].map((i) => ({ id: `a${i}`, symbol: "BTCUSDT", status: "FILLED", time: i })) } });
+    held.trades({ data: { success: true, trades: [] } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText("Order History (1)")).toBeInTheDocument();
+  });
 });

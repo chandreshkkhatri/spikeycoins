@@ -694,3 +694,36 @@ describe("validateSlTpSides", () => {
     ).toMatch(/Live price unavailable/);
   });
 });
+
+describe("TradingWindow order types and reduce-only (TA-015 / TA-018)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    postSpy.mockReset();
+    localStorage.clear();
+    resetMockTradingData();
+  });
+
+  it("only offers order types the form can actually submit", () => {
+    seedManualOrderEntry();
+    renderTradingWindow();
+    const typeSelect = screen.getByDisplayValue("Limit") as HTMLSelectElement;
+    expect(Array.from(typeSelect.options).map((o) => o.value)).toEqual(["MARKET", "LIMIT"]);
+  });
+
+  it("submits a reduce-only order without a stop loss and without attaching SL/TP", async () => {
+    const user = userEvent.setup();
+    postSpy.mockResolvedValueOnce({ data: { success: true } });
+    seedManualOrderEntry();
+    renderTradingWindow();
+
+    await fillManualLimitOrder(user, { quantity: "0.005", price: "20000", stopLoss: "" });
+    await user.click(screen.getByLabelText("Yes"));
+    await user.click(screen.getByRole("button", { name: /buy btcusdt/i }));
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    const payload = postSpy.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).toMatchObject({ reduceOnly: true, quantity: 0.005 });
+    expect(payload).not.toHaveProperty("stopLoss");
+    expect(payload).not.toHaveProperty("takeProfit");
+  });
+});

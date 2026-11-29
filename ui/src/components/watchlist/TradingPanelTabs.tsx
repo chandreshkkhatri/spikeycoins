@@ -150,6 +150,9 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
   // Refs for price inputs to refocus after order book price is applied
   const priceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  // Key of the newest history request; older responses (e.g. for the previous account) are
+  // dropped instead of overwriting the current account's history (TA-034).
+  const latestHistoryRequestRef = useRef<string | null>(null);
 
   // Read config from localStorage
   const defaultRiskPercent = parseFloat(
@@ -447,6 +450,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
     try {
       const cacheKey = `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`;
+      latestHistoryRequestRef.current = cacheKey;
       let promise = TABS_DATA_CACHE.get(cacheKey);
 
       if (!promise) {
@@ -483,6 +487,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
       }
 
       const result = await promise;
+      if (latestHistoryRequestRef.current !== cacheKey) return;
 
       if (result?.orderData?.success) {
         setHistoryHasMore((prev) => ({
@@ -556,11 +561,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
         setHistoryHasMore((prev) => ({ ...prev, trades: false }));
       }
     } catch (err: unknown) {
+      if (latestHistoryRequestRef.current !== `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`) return;
       const errorMessage =
         err instanceof Error ? err.message : "Failed to fetch data";
       setError(errorMessage);
     } finally {
-      setLoading(false);
+      if (latestHistoryRequestRef.current === `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`) {
+        setLoading(false);
+      }
     }
   }, [
     selectedAccount,

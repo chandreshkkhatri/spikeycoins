@@ -500,4 +500,25 @@ describe("binance-futures-order.service", () => {
       expect(svc.cancelFuturesOrder).not.toHaveBeenCalled();
     });
   });
+
+  // TA-035: a dust position below MIN_NOTIONAL must still be closable with a reduce-only order
+  describe("reduce-only closes (TA-035)", () => {
+    it("skips the MIN_NOTIONAL check for reduce-only orders", async () => {
+      const mockService = makeMockBinanceService({ getFuturesMarkPrice: vi.fn().mockResolvedValue(1000) });
+      // 0.001 BTC @ 1000 = 1 USDT < 5 USDT minimum
+      await placeFuturesOrderWithRisk(mockService, {
+        symbol: "BTCUSDT", side: "SELL", type: "MARKET", quantity: 0.001, reduceOnly: true,
+      });
+      expect(mockService.placeFuturesOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ quantity: 0.001, reduceOnly: true }),
+      );
+    });
+
+    it("still enforces MIN_NOTIONAL for opening orders", async () => {
+      const mockService = makeMockBinanceService({ getFuturesMarkPrice: vi.fn().mockResolvedValue(1000) });
+      await expect(
+        placeFuturesOrderWithRisk(mockService, { symbol: "BTCUSDT", side: "SELL", type: "MARKET", quantity: 0.001 }),
+      ).rejects.toThrow(/below minimum/);
+    });
+  });
 });
