@@ -109,8 +109,8 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | ID | Finding | Location | Status |
 |---|---|---|---|
 | **TA-070** ✔ | **`GET /api/search/symbols` has no auth and no rate limit.** Every call downloads Binance **spot** `exchangeInfo` (weight 20, several MB) without caching. Anonymous traffic can get the server IP banned by Binance, which would also block trading. The terminal trades futures but is offered spot-only pairs. | `search.ts:93-110` | ✅ |
-| **TA-071** | **Access tokens can end up in logs.** `requireAuth` accepts `?token=` on every route, and `morgan("combined")` writes full URLs to the production logs. | `auth-middleware.ts:112`, `server.ts:113` | 🟥 |
-| **TA-072** | **JWT handling.** `JWT_SECRET` has a hard-coded fallback, and signatures are compared with `!==` instead of a constant-time comparison. | `auth-middleware.ts:9` | 🟥 |
+| **TA-071** | **Access tokens can end up in logs.** `requireAuth` accepts `?token=` on every route, and `morgan("combined")` writes full URLs to the production logs. | `auth-middleware.ts:112`, `server.ts:113` | ✅ |
+| **TA-072** | **JWT handling.** `JWT_SECRET` has a hard-coded fallback, and signatures are compared with `!==` instead of a constant-time comparison. | `auth-middleware.ts:9` | ✅ |
 | **TA-073** | **Default-watchlist lookups don't filter by `userId`.** The shared demo account id makes this return 403 for other users. | `watchlist.ts:108,209,296` | ✅ |
 | **TA-074** | **Watchlist routes don't validate input** (`name`, `marketType`, `symbols[]`). A non-ObjectId id gives 500 instead of 400. | `watchlist.ts` | 🟥 |
 | ok | `/orders`, `/trading/summary` and `/watchlist` all enforce auth and ownership. The server caches are keyed per account, so no data leaks between users. No XSS was found: symbols are rendered through JSX. | | — |
@@ -154,6 +154,13 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 
 | 2026-11-29 | TA-013 | SL/TP are validated against the mark price, and for LIMIT entries also against the limit price, **before** the entry is placed. An invalid stop rejects the whole order ("… Order not placed.") instead of opening an unprotected position. Algo SL/TP lookups use `orderType`. Replacement is now targeted: MARKET entries replace only the existing `closePosition` order of the kind being placed (an SL-only order keeps the existing TP); LIMIT entries cancel nothing; stop *entry* orders and quantity-based stops are never cancelled. **Behaviour change:** a wrong-side SL/TP now fails the request instead of returning a warning. | `binance-futures-order.service.test.ts` ×5 (+1 updated) |
 | 2026-11-29 | TA-012 | Decision: fail closed. Binance spot orders carrying SL/TP are rejected with a 400 and are not placed. Plain spot orders still work. **Consequence:** the order form requires an SL, so spot accounts currently can't trade from the terminal. Real spot protection (STOP_LOSS/OCO after fill) is a separate feature. | `orders.test.ts` |
+
+| 2026-11-29 | TA-071 | `?token=` is accepted only on SSE requests (`Accept: text/event-stream`, sent by `EventSource`, which can't set headers). Elsewhere it is ignored, so API clients can't put tokens in URLs. Access logs redact `token`/`access_token`/`refresh_token` query values via a custom morgan `url` token. | `secrets.test.ts` (query tokens, redaction) |
+| 2026-11-29 | TA-072 | JWT signatures are compared with `crypto.timingSafeEqual`. `JWT_SECRET` and `SESSION_SECRET` go through `requiredSecret()`: missing in production means the server **refuses to start**, while outside production a dev default is used with a warning. `JWT_SECRET` added (empty) to `.env.example`. `ENCRYPTION_KEY` deliberately only logs a `[SECURITY]` error in production: if prod has been running on the fallback, stored API keys are encrypted with it, so changing keys needs a re-encryption migration. | `secrets.test.ts` |
+
+**Deploy note (TA-072):** before deploying, make sure production sets `JWT_SECRET` and `SESSION_SECRET`, or the server will not start. The local `.env` does not set `JWT_SECRET`. If production didn't either, every access token so far was signed with a secret that is in the repository, so anyone could have forged a token for any user. Treat that as a possible exposure. Rotating `JWT_SECRET` only invalidates 30-minute access tokens; refresh tokens are random values stored in the DB, so sessions recover on the next refresh.
+
+**Side finding:** `encryption.ts` uses AES-256-**CBC** without authentication, while AGENTS.md states AES-256-GCM. Moving to GCM needs the same re-encryption migration as rotating `ENCRYPTION_KEY`, so the two should be done together (BG-043).
 
 ### Reconciliation with upstream (rebase onto `origin/development`, 2026-11-29)
 

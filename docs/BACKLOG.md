@@ -25,7 +25,7 @@ priority or imply that the live-order journey is release-ready.
 | **BG-035** | Execution | Terminal audit, money at risk: quantity carries over across symbol switches; SL not checked against entry side; SL/TP retry broken for MARKET entries (TA-001, TA-010, TA-011). See [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md). | `ui` / TradingWindow | ✅ Done |
 | **BG-036** | Reliability | Terminal audit, data correctness: `/trading/summary` cache hit returns `{}`; account-switch race in `trading-data-context`; futures order book parsed with the wrong field names (TA-002, TA-003, TA-004). | `ui` / `web-server` | ✅ Done |
 | **BG-037** | Execution | Terminal audit, backend SL/TP safety net: spot drops SL/TP; algo-order cancel filter; validate before cancelling (TA-012, TA-013). | `web-server` / orders | ✅ Done |
-| **BG-038** | Security | Add auth, rate limiting and caching to `/api/search/symbols`, and use futures `exchangeInfo` (TA-070). Restrict `?token=` to SSE, add constant-time JWT compare, remove the secret fallback (TA-071, TA-072). | `web-server` / routes | 🟨 In Progress (TA-070 done; TA-071/072 open) |
+| **BG-038** | Security | Add auth, rate limiting and caching to `/api/search/symbols`, and use futures `exchangeInfo` (TA-070). Restrict `?token=` to SSE, add constant-time JWT compare, remove the secret fallback (TA-071, TA-072). | `web-server` / routes | ✅ Done (rate limiting split out: see TERMINAL_AUDIT TA-070) |
 
 ---
 
@@ -55,6 +55,7 @@ priority or imply that the live-order journey is release-ready.
 | **BG-040** | Integration | Terminal audit: Upstox is non-functional on the terminal (orders, funds, feed, history). Hide it, then rebuild it as its own project (TA-060–065). | `ui` / `web-server` | 🟥 To Do |
 | **BG-041** | Tech Debt | Dependency upgrades per the watch-list in [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md#dependency-upgrade-watch-list): minors first, then one major per change (Express 5, Mongoose 9, TS 7, Tailwind 4, ESLint 9 flat config for web-server, lucide 1, msw 3). Move Node off EOL v23. | `ui` / `web-server` | 🟥 To Do |
 | **BG-042** | Execution | Real stop-loss / take-profit support for Binance **spot** accounts (STOP_LOSS / OCO after fill). Until then spot orders with SL/TP are rejected (TA-012), so spot accounts can't trade from the terminal. Needs live testnet verification. | `web-server` / orders | 🟥 To Do |
+| **BG-043** | Security | Encryption-at-rest migration: require `ENCRYPTION_KEY` in production, move `encryption.ts` from AES-256-CBC to authenticated AES-256-GCM (as AGENTS.md already claims), and re-encrypt stored broker API keys. If production used the committed fallback key, rotate it as part of this. See [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md) TA-072. | `web-server` / `lib` | 🟥 To Do |
 
 ---
 
