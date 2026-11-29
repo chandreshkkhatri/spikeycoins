@@ -106,6 +106,9 @@ router.get(
     } else if (accountId && marketType) {
       // Fetch default watchlist for account and market type
       watchlist = await Watchlist.findOne({
+        // Scope to the caller: account ids like the shared demo account are not per-user,
+        // so without userId one user's default list could be matched for another (TA-073).
+        userId,
         accountId,
         marketType,
         isDefault: true,
@@ -207,6 +210,9 @@ router.post(
     } else if (accountId && marketType) {
       // Add to default watchlist for account and market type
       watchlist = await Watchlist.findOne({
+        // Scope to the caller: account ids like the shared demo account are not per-user,
+        // so without userId one user's default list could be matched for another (TA-073).
+        userId,
         accountId,
         marketType,
         isDefault: true,
@@ -294,6 +300,9 @@ router.delete(
       watchlist = await Watchlist.findById(watchlistId);
     } else if (accountId && marketType) {
       watchlist = await Watchlist.findOne({
+        // Scope to the caller: account ids like the shared demo account are not per-user,
+        // so without userId one user's default list could be matched for another (TA-073).
+        userId,
         accountId,
         marketType,
         isDefault: true,
