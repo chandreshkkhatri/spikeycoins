@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 
 // --- lightweight-charts stub ---------------------------------------------------------------
 // A permissive deep stub: every property is callable and returns another stub, so the chart
@@ -43,7 +43,17 @@ vi.mock("@/lib/chart-cache", () => ({
   default: new Proxy({}, { get: () => async () => null }),
 }));
 
+import api from "@/lib/api";
 import MultiTimeframeChart, { getCandlePeriod } from "./MultiTimeframeChart";
+
+type GetConfig = { params?: Record<string, string> };
+/** Stub api.get("/historical-data") with a candle factory; returns the spy. */
+function stubApiCandles(makeCandles: (params: Record<string, string>) => object[]) {
+  return vi.spyOn(api, "get").mockImplementation((async (_url: string, config?: GetConfig) => ({
+    data: { data: makeCandles(config?.params ?? {}) },
+  })) as unknown as typeof api.get);
+}
+const intervalOf = (call: unknown[]) => (call[1] as GetConfig | undefined)?.params?.interval;
 
 const DEFAULT_TIMEFRAMES = [
   { interval: "1d", label: "1 Day", index: 0 },
@@ -71,18 +81,13 @@ function seedSettings(chartTimeframes: Record<number, string>) {
 /** /api/historical-data stub: candles whose close encodes the requested symbol. */
 function stubHistoricalData() {
   const closeFor = (symbol: string) => (symbol.startsWith("ETH") ? 2000 : 100);
-  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-    const url = new URL(String(input), "http://localhost");
-    const symbol = url.searchParams.get("symbol") || "";
+  return stubApiCandles((params) => {
     const now = Date.now();
-    const data = Array.from({ length: 5 }, (_, i) => {
-      const close = closeFor(symbol);
-      return { date: now - (5 - i) * 60_000, open: close, high: close, low: close, close };
-    });
-    return new Response(JSON.stringify({ data }), { status: 200 });
+    const close = closeFor(params.symbol || "");
+    return Array.from({ length: 5 }, (_, i) => ({
+      date: now - (5 - i) * 60_000, open: close, high: close, low: close, close,
+    }));
   });
-  vi.stubGlobal("fetch", fetchSpy);
-  return fetchSpy;
 }
 
 // Chart init waits ~650ms and live updates tick every second; allow headroom on slow CI.
@@ -94,7 +99,10 @@ describe("MultiTimeframeChart lifecycle (TA-005)", { timeout: 15000 }, () => {
     updateSpy.mockClear();
     createChartSpy.mockClear();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("enables live candle updates even when a per-chart timeframe override is saved", async () => {
     seedSettings({ 0: "15m" });
@@ -104,7 +112,7 @@ describe("MultiTimeframeChart lifecycle (TA-005)", { timeout: 15000 }, () => {
 
     // The override is honoured by the init load...
     await waitFor(() =>
-      expect(fetchSpy.mock.calls.some(([u]) => String(u).includes("interval=15m"))).toBe(true)
+      expect(fetchSpy.mock.calls.some((call) => intervalOf(call) === "15m")).toBe(true)
     , { timeout: 3000 });
     // ...and init completes, so the per-second live update starts touching the series.
     await waitFor(() => expect(updateSpy).toHaveBeenCalled(), { timeout: 4000 });
@@ -175,6 +183,7 @@ describe("MultiTimeframeChart candle-close refresh (TA-046)", { timeout: 20000 }
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("refreshes only the chart whose candle closed, and keeps its older history", async () => {
@@ -197,21 +206,18 @@ describe("MultiTimeframeChart candle-close refresh (TA-046)", { timeout: 20000 }
     const boundary = Math.ceil(Date.now() / 60_000) * 60_000 + 60_000;
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true, now: boundary - 3_000 });
 
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const interval = new URL(String(input), "http://localhost").searchParams.get("interval") || "1m";
-      const step = interval === "1d" ? 86_400_000 : 60_000;
+    const fetchSpy = stubApiCandles((params) => {
+      const step = params.interval === "1d" ? 86_400_000 : 60_000;
       const last = Math.floor(Date.now() / step) * step;
-      const data = Array.from({ length: 5 }, (_, i) => ({
+      return Array.from({ length: 5 }, (_, i) => ({
         date: last - (4 - i) * step, open: 1, high: 1, low: 1, close: 1,
       }));
-      return new Response(JSON.stringify({ data }), { status: 200 });
     });
-    vi.stubGlobal("fetch", fetchSpy);
 
     render(<MultiTimeframeChart symbol="BTCUSDT" accountType="binance" marketType="futures" currentPrice={101} />);
     await waitFor(() => expect(seriesData.size).toBe(2), { timeout: 4000 });
     const calls = (interval: string) =>
-      fetchSpy.mock.calls.filter(([u]) => String(u).includes(`interval=${interval}`)).length;
+      fetchSpy.mock.calls.filter((call) => intervalOf(call) === interval).length;
     const minuteCallsBefore = calls("1m");
     const dayCallsBefore = calls("1d");
 
@@ -224,5 +230,22 @@ describe("MultiTimeframeChart candle-close refresh (TA-046)", { timeout: 20000 }
       const merged = Array.from(seriesData.values()).find((d) => d.length === 6);
       expect(merged).toBeDefined();
     });
+  });
+});
+
+describe("MultiTimeframeChart data requests (TA-051)", { timeout: 15000 }, () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("goes through the api client (token refresh) and surfaces the server's error message", async () => {
+    localStorage.clear();
+    const get = vi.spyOn(api, "get").mockRejectedValue({
+      response: { status: 429, data: { error: "Rate limited by Binance" } },
+    });
+    render(<MultiTimeframeChart symbol="BTCUSDT" accountId="acc-1" accountType="binance" marketType="futures" currentPrice={101} />);
+
+    expect((await screen.findAllByText(/Rate limited by Binance/, {}, { timeout: 4000 })).length).toBeGreaterThan(0);
+    expect(get).toHaveBeenCalledWith("/historical-data", expect.objectContaining({
+      params: expect.objectContaining({ accountId: "acc-1", symbol: "BTCUSDT" }),
+    }));
   });
 });

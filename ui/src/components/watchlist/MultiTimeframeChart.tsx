@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getApiUrl } from "@/lib/api";
+import api from "@/lib/api";
 import chartCache from "@/lib/chart-cache";
 import { formatPrice } from "@/lib/format-utils";
 import {
@@ -154,6 +154,28 @@ const AVAILABLE_TIMEFRAMES = [
 // Historical data loading configuration
 const HISTORY_FETCH_THRESHOLD = 30; // Bars before left edge to trigger fetch
 const HISTORY_FETCH_DEBOUNCE = 200; // Debounce time in ms
+/**
+ * GET /api/historical-data through the shared api client, so expired access tokens are
+ * refreshed and retried. Raw fetch with the stored token made account-scoped chart requests
+ * fail with 401 once the token expired (TA-051). Server error messages are preserved.
+ */
+async function getHistoricalData(params: URLSearchParams, failureLabel: string): Promise<unknown> {
+  try {
+    const response = await api.get("/historical-data", { params: Object.fromEntries(params) });
+    return response.data;
+  } catch (err: unknown) {
+    const e = err as { response?: { status?: number; data?: unknown }; message?: string };
+    const body = e.response?.data;
+    if (body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string") {
+      throw new Error((body as { error: string }).error);
+    }
+    const status = e.response?.status;
+    throw new Error(
+      status ? `${failureLabel}: ${status}${typeof body === "string" && body ? ` - ${body}` : ""}` : e.message || failureLabel
+    );
+  }
+}
+
 const MAX_CANDLES_IN_MEMORY = 2000; // Maximum candles to keep loaded per chart
 
 // Parse interval string to milliseconds
@@ -885,35 +907,9 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
               params.append("marketType", marketType);
             }
 
-            const url = getApiUrl(`/api/historical-data?${params.toString()}`);
-
-            const headers: HeadersInit = {};
-            const token = typeof window !== "undefined" ? localStorage.getItem("spikeyCoins_accessToken") : null;
-            if (token) {
-              headers.Authorization = `Bearer ${token}`;
-            }
-
-            const response = await fetch(url, { headers });
-
-            if (!response.ok) {
-              const errorText = await response.text().catch(() => "");
-              let errorMessage = `Failed to fetch ${interval} data: ${response.status}`;
-
-              try {
-                const errorData = JSON.parse(errorText);
-                if (errorData.error) {
-                  errorMessage = errorData.error;
-                }
-              } catch {
-                if (errorText) {
-                  errorMessage += ` - ${errorText}`;
-                }
-              }
-
-              throw new Error(errorMessage);
-            }
-
-            const result = await response.json();
+            const result = (await getHistoricalData(params, `Failed to fetch ${interval} data`)) as {
+              data?: unknown;
+            };
 
             // Handle API response format - check if data is in result.data or directly in result
             const data = result.data || result;
@@ -991,19 +987,9 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
           params.append("marketType", marketType);
         }
 
-        const url = getApiUrl(`/api/historical-data?${params.toString()}`);
-        const headers: HeadersInit = {};
-        const token = typeof window !== "undefined" ? localStorage.getItem("spikeyCoins_accessToken") : null;
-        if (token) {
-          headers.Authorization = `Bearer ${token}`;
-        }
-        const response = await fetch(url, { headers });
-
-        if (!response.ok) {
-          throw new Error(`Failed to fetch historical data: ${response.status}`);
-        }
-
-        const result = await response.json();
+        const result = (await getHistoricalData(params, "Failed to fetch historical data")) as {
+          data?: unknown;
+        };
         const data = result.data || result;
 
         if (!Array.isArray(data) || data.length === 0) {
