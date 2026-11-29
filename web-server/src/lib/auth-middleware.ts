@@ -188,7 +188,7 @@ export async function requireAccountAccess(
   next: NextFunction
 ): Promise<void> {
   try {
-    const accountId = (req.query.accountId || req.body.accountId || req.params.accountId || req.params.id) as string;
+    const accountId = (req.query.accountId || req.body?.accountId || req.params.accountId || req.params.id) as string;
 
     if (!accountId) {
       res.status(400).json({ error: "accountId is required" });

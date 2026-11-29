@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import connectDB from "../lib/mongodb";
 import Invite from "../models/invite";
 import { requireAuth, AuthenticatedRequest } from "../lib/auth-middleware";
+import { routeParam } from "../lib/route-params";
 
 const router: Router = Router();
 
@@ -123,7 +124,7 @@ router.delete(
   requireAuth,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { code } = req.params;
+      const code = routeParam(req, "code");
 
       await connectDB();
 

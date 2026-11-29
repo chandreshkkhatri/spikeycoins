@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import zlib from 'zlib';
+import { routeParam } from "../lib/route-params";
 
 const adminRouter: Router = Router();
 
@@ -100,7 +101,7 @@ adminRouter.get('/users', requireAuth, requireAdmin, async (_req: Request, res: 
  */
 adminRouter.patch('/users/:userId/role', requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
-    const { userId } = req.params;
+    const userId = routeParam(req, "userId");
     const { role } = req.body;
 
     if (!['user', 'admin'].includes(role)) {
@@ -212,7 +213,7 @@ const researchJobs = new Map<string, IResearchJob>();
  */
 adminRouter.post('/research/:symbol', requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
-    const { symbol } = req.params;
+    const symbol = routeParam(req, "symbol");
     const isSync = req.query.sync === 'true';
 
     if (!symbol) {
@@ -300,7 +301,7 @@ adminRouter.post('/research/:symbol', requireAuth, requireAdmin, async (req: Req
  * Check the status of a background coin research job
  */
 adminRouter.get('/research/jobs/:jobId', requireAuth, requireAdmin, async (req: Request, res: Response) => {
-  const { jobId } = req.params;
+  const jobId = routeParam(req, "jobId");
   const job = researchJobs.get(jobId);
 
   if (!job) {

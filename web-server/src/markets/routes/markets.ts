@@ -6,6 +6,7 @@
 import { Router, Request, Response } from 'express';
 import MarketRegistry from '../services/MarketRegistry';
 import { MarketType } from '../interfaces/IMarketProvider';
+import { routeParam } from "../../lib/route-params";
 
 const marketsRouter: Router = Router();
 const registry = MarketRegistry.getInstance();
@@ -61,7 +62,7 @@ marketsRouter.get('/tickers', async (req: Request, res: Response) => {
  */
 marketsRouter.get('/tickers/:symbol', async (req: Request, res: Response) => {
   try {
-    const symbol = req.params.symbol.toUpperCase();
+    const symbol = routeParam(req, "symbol").toUpperCase();
     const ticker = await registry.getTickerBySymbol(symbol);
     
     if (!ticker) {
@@ -93,7 +94,7 @@ marketsRouter.get('/tickers/:symbol', async (req: Request, res: Response) => {
  */
 marketsRouter.get('/candles/:symbol', async (req: Request, res: Response) => {
   try {
-    const symbol = req.params.symbol.toUpperCase();
+    const symbol = routeParam(req, "symbol").toUpperCase();
     const interval = (req.query.interval as string) || '5m';
     const limit = parseInt(req.query.limit as string) || 288;
     

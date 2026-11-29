@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import binancePriceService from "../lib/binance-price-service";
+import { routeParam } from "../lib/route-params";
 
 const router: Router = Router();
 
@@ -35,7 +36,7 @@ router.get("/", async (req: Request, res: Response) => {
 // GET /api/prices/:symbol - Get price for a specific symbol
 router.get("/:symbol", async (req: Request, res: Response) => {
   try {
-    const { symbol } = req.params;
+    const symbol = routeParam(req, "symbol");
     const upperSymbol = symbol.toUpperCase();
 
     const price = binancePriceService.getPrice(upperSymbol);

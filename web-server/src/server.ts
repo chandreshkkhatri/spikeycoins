@@ -9,6 +9,7 @@ import dotenv from "dotenv";
 import path from "path";
 import { isOriginAllowed } from "./lib/cors-utils";
 import { redactUrl, requiredSecret } from "./lib/secrets";
+import { defaultEmptyBody } from "./lib/express-compat";
 
 // Load environment variables
 dotenv.config();
@@ -89,6 +90,8 @@ app.use(compression());
 // Body parsing middleware
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+// Express 5: keep req.body as {} when no body was parsed (Express 4 behaviour)
+app.use(defaultEmptyBody);
 
 // Cookie parser
 app.use(cookieParser());
