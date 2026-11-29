@@ -70,6 +70,9 @@ router.get(
           time: o.createTime,
           updateTime: o.updateTime,
           orderCategory: "conditional",
+          // Keep whole-position / reduce-only flags (TA-036)
+          closePosition: o.closePosition === true || o.closePosition === "true",
+          reduceOnly: o.reduceOnly === true || o.reduceOnly === "true",
         }));
 
         orders = [...normalizedBasic, ...normalizedAlgo];

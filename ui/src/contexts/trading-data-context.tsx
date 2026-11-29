@@ -25,6 +25,8 @@ interface Position {
   symbol: string;
   size: number;
   entryPrice: number;
+  /** Exchange mark price at fetch time (backend `lastPrice`); undefined if not provided */
+  markPrice?: number;
   pnl: number;
   leverage: number;
   liquidationPrice?: number;
@@ -606,6 +608,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
           symbol: p.symbol,
           size: toSafeNumber(p.quantity, 0),
           entryPrice: toSafeNumber(p.averagePrice, 0),
+          markPrice: toSafeNumber(p.lastPrice),
           pnl: toSafeNumber(p.pnl, 0),
           leverage: toSafeNumber(p.leverage, 1),
           liquidationPrice: toSafeNumber(p.liquidationPrice),

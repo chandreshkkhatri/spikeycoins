@@ -34,6 +34,8 @@ interface Position {
   quantity: number;
   averagePrice: number;
   lastPrice: number;
+  /** Exchange mark price if known; SL/TP sanity checks use this, never the entry price */
+  markPrice?: number;
   pnl: number;
   pnlPercentage: number;
   side: "LONG" | "SHORT";
@@ -136,8 +138,9 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   const [accountEquity, setAccountEquity] = useState<number>(0);
 
   // State for close position inputs per symbol
+  // sourceQty = the position size the quantity was seeded from (to detect untouched inputs)
   const [closeInputs, setCloseInputs] = useState<
-    Record<string, { price: string; quantity: string }>
+    Record<string, { price: string; quantity: string; sourceQty?: number }>
   >({});
   const [activeQuantityInput, setActiveQuantityInput] = useState<string | null>(
     null
@@ -334,25 +337,29 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     const priceNum = parseFloat(price);
     const posSide = position.side; // "LONG" or "SHORT"
 
-    // Quick validation
-    if (type === "SL") {
-      if (posSide === "LONG" && priceNum >= position.lastPrice) {
-        alert("For LONG position, Stop Loss must be below current price");
-        return;
-      }
-      if (posSide === "SHORT" && priceNum <= position.lastPrice) {
-        alert("For SHORT position, Stop Loss must be above current price");
-        return;
-      }
-    } else {
-      // TP
-      if (posSide === "LONG" && priceNum <= position.lastPrice) {
-        alert("For LONG position, Take Profit must be above current price");
-        return;
-      }
-      if (posSide === "SHORT" && priceNum >= position.lastPrice) {
-        alert("For SHORT position, Take Profit must be below current price");
-        return;
+    // Quick validation against the mark price. It used to compare against the *entry* price,
+    // which blocked moving a profitable LONG's stop to break-even and allowed stops that
+    // trigger immediately (TA-014). Without a mark price, the exchange is the validator.
+    const mark = position.markPrice;
+    if (mark !== undefined) {
+      if (type === "SL") {
+        if (posSide === "LONG" && priceNum >= mark) {
+          alert(`For LONG position, Stop Loss must be below the mark price (${mark})`);
+          return;
+        }
+        if (posSide === "SHORT" && priceNum <= mark) {
+          alert(`For SHORT position, Stop Loss must be above the mark price (${mark})`);
+          return;
+        }
+      } else {
+        if (posSide === "LONG" && priceNum <= mark) {
+          alert(`For LONG position, Take Profit must be above the mark price (${mark})`);
+          return;
+        }
+        if (posSide === "SHORT" && priceNum >= mark) {
+          alert(`For SHORT position, Take Profit must be below the mark price (${mark})`);
+          return;
+        }
       }
     }
 
@@ -400,7 +407,9 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
           symbol: p.symbol,
           quantity: Math.abs(p.size),
           averagePrice: p.entryPrice,
-          lastPrice: p.entryPrice, // Will be updated by WebSocket
+          // Mark price from the summary; entry price only as a display fallback (TA-014)
+          lastPrice: p.markPrice && p.markPrice > 0 ? p.markPrice : p.entryPrice,
+          markPrice: p.markPrice && p.markPrice > 0 ? p.markPrice : undefined,
           pnl: p.pnl || 0,
           pnlPercentage: 0,
           side: p.size > 0 ? "LONG" : "SHORT",
@@ -641,15 +650,21 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
   // Initialize close inputs when positions change
   useEffect(() => {
-    const newInputs: Record<string, { price: string; quantity: string }> = {};
+    const newInputs: Record<string, { price: string; quantity: string; sourceQty?: number }> = {};
     positions.forEach((pos) => {
-      if (!closeInputs[pos.symbol]) {
+      const existing = closeInputs[pos.symbol];
+      // Re-seed an untouched quantity when the position size changes (added to, partially
+      // closed, reopened): a stale size silently turned "close full" into a partial (TA-032).
+      const untouched =
+        existing?.sourceQty !== undefined && existing.quantity === String(existing.sourceQty);
+      if (!existing || (untouched && existing.sourceQty !== pos.quantity)) {
         newInputs[pos.symbol] = {
-          price: formatPrice(pos.lastPrice),
+          price: existing?.price || formatPrice(pos.lastPrice),
           quantity: String(pos.quantity),
+          sourceQty: pos.quantity,
         };
       } else {
-        newInputs[pos.symbol] = closeInputs[pos.symbol];
+        newInputs[pos.symbol] = existing;
       }
     });
     if (Object.keys(newInputs).length > 0) {
@@ -718,10 +733,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     const inputs = closeInputs[posSymbol];
     if (!inputs) return;
 
-    const quantity = parseFloat(inputs.quantity);
+    let quantity = parseFloat(inputs.quantity);
     if (isNaN(quantity) || quantity <= 0) {
       alert("Please enter a valid quantity");
       return;
+    }
+    if (quantity > position.quantity) {
+      alert(`Quantity exceeds the position size (${position.quantity}); closing the full position instead.`);
+      quantity = position.quantity;
     }
 
     if (orderType === "LIMIT") {

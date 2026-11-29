@@ -6,13 +6,14 @@ import router from "./trading";
 const mocks = vi.hoisted(() => ({
   account: vi.fn(),
   exchange: vi.fn(),
+  algo: vi.fn(async () => [] as unknown[]),
 }));
 vi.mock("../lib/broker-factory", () => ({
   BrokerFactory: { getBinanceClient: () => ({
     getFuturesAccount: mocks.account,
     getFuturesPositions: async () => [],
     getFuturesOpenOrders: async () => [],
-    getFuturesOpenAlgoOrders: async () => [],
+    getFuturesOpenAlgoOrders: mocks.algo,
     getFuturesExchangeInfo: mocks.exchange,
     getFuturesLeverageBrackets: async () => [{ symbol: "BTCUSDT", brackets: [{ initialLeverage: 20 }] }],
   }) },
@@ -20,6 +21,7 @@ vi.mock("../lib/broker-factory", () => ({
 
 interface Summary {
   success: boolean;
+  orders?: Array<{ id?: string; type?: string; closePosition?: boolean; reduceOnly?: boolean }>;
   asOf: number;
   accountDetails: { availableBalance: number };
   symbolInfo: { verified: boolean; maxLeverage?: number } | null;
@@ -83,5 +85,20 @@ describe("trading summary readiness", () => {
     expect(mocks.account).toHaveBeenCalledTimes(2);
     expect(lastHeaders["X-Cache"]).toBeUndefined();
     expect(lastHeaders["Cache-Control"]).toBe("private, no-store");
+  });
+
+  // TA-036: whole-position stops must stay recognisable so the UI counts them as coverage
+  it("keeps closePosition/reduceOnly on normalised algo orders", async () => {
+    mocks.account.mockResolvedValue({
+      totalMaintMargin: "0", totalMarginBalance: "100", availableBalance: "100", totalUnrealizedProfit: "0",
+    });
+    mocks.algo.mockResolvedValueOnce([
+      { algoId: 11, symbol: "BTCUSDT", side: "SELL", orderType: "STOP_MARKET", quantity: "0", triggerPrice: "90", closePosition: true, reduceOnly: false },
+      { algoId: 12, symbol: "BTCUSDT", side: "SELL", orderType: "TAKE_PROFIT_MARKET", quantity: "0.5", triggerPrice: "120", closePosition: false, reduceOnly: true },
+    ]);
+    const result = await invoke("summary-" + ++sequence);
+    const byId = Object.fromEntries((result.orders || []).map((o) => [o.id, o]));
+    expect(byId["11"]).toMatchObject({ type: "STOP_MARKET", closePosition: true, reduceOnly: false });
+    expect(byId["12"]).toMatchObject({ type: "TAKE_PROFIT_MARKET", closePosition: false, reduceOnly: true });
   });
 });
