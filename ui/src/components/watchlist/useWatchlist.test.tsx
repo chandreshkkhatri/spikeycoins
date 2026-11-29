@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHookWithProviders, waitFor, seedAccessToken, act } from "@/__tests__/test-utils";
 import { useWatchlist } from "./useWatchlist";
 import { server } from "@/__tests__/msw/server";
@@ -34,7 +34,8 @@ describe("useWatchlist integration", () => {
           success: true,
           symbols: ["BTCUSDT", "ETHUSDT"],
           items: [],
-          watchlist: { id: "wl-123", name: "Default" },
+          watchlistId: "wl-123",
+          watchlistName: "Default",
           watchlists: [{ id: "wl-123", name: "Default" }]
         });
       })
@@ -275,5 +276,136 @@ describe("useWatchlist integration", () => {
     expect(result.current.error).toContain("Watchlist API 401");
     expect(result.current.watchlistItems).toHaveLength(0);
     expect(result.current.watchlistSymbols).toHaveLength(0);
+  });
+});
+
+// --- Terminal audit regressions: account switches and price subscriptions ---------------
+describe("useWatchlist account scoping and subscriptions", () => {
+  type HookProps = Parameters<typeof useWatchlist>[0];
+  const ws = vi.mocked(binanceWebSocketService);
+
+  beforeEach(() => {
+    vi.mocked(ws.connect).mockClear().mockResolvedValue(undefined);
+    vi.mocked(ws.disconnect).mockClear();
+    vi.mocked(ws.subscribe).mockClear();
+    vi.mocked(ws.unsubscribe).mockClear();
+    vi.mocked(ws.addSymbol).mockClear();
+  });
+
+  function recordSymbolRequests() {
+    const urls: URL[] = [];
+    server.use(
+      http.get("*/api/watchlist/symbols", ({ request }) => {
+        const url = new URL(request.url);
+        urls.push(url);
+        const id = url.searchParams.get("watchlistId");
+        return HttpResponse.json({
+          success: true,
+          symbols: id ? ["XRPUSDT"] : ["RELIANCE"],
+          items: [],
+          watchlistId: id || "upstox-default",
+          watchlistName: id ? "Custom" : "Default",
+          watchlists: [],
+        });
+      })
+    );
+    return urls;
+  }
+
+  const render = (props: HookProps) =>
+    renderHookWithProviders((p: HookProps) => useWatchlist(p), { initialProps: props });
+
+  // TA-026: the Binance default used to resolve null -> "system-binance-futures" and refetch
+  it("fetches once on mount for a Binance account", async () => {
+    const urls = recordSymbolRequests();
+    const { result } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(urls).toHaveLength(1);
+    expect(result.current.currentWatchlistId).toBe("system-binance-futures");
+  });
+
+  // TA-021: a custom list picked on account A must not be requested for account B
+  it("does not carry a watchlist selection into another account", async () => {
+    const urls = recordSymbolRequests();
+    const { result, rerender } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    act(() => result.current.switchWatchlist("custom-on-A", "Custom"));
+    await waitFor(() => expect(urls.at(-1)?.searchParams.get("watchlistId")).toBe("custom-on-A"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    rerender({ selectedAccount: mockUpstoxAccount, accounts: mockAccounts, marketType: "upstox-equity" });
+    await waitFor(() => expect(urls.at(-1)?.searchParams.get("accountId")).toBe("acc-upstox"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    const upstoxRequest = urls.at(-1)!;
+    expect(upstoxRequest.searchParams.get("watchlistId")).toBeNull();
+    expect(result.current.currentWatchlistId).toBe("upstox-default");
+    expect(result.current.watchlistSymbols).toEqual(["RELIANCE"]);
+  });
+
+  // TA-026: a slow response for the previous account must not land under the new one
+  it("discards a late watchlist response for the previous account", async () => {
+    const held: Array<() => void> = [];
+    const releaseBinance = () => held.splice(0).forEach((release) => release());
+    let systemCalls = 0;
+    server.use(
+      http.get("*/api/watchlist/symbols", async ({ request }) => {
+        const accountId = new URL(request.url).searchParams.get("accountId");
+        if (accountId === "acc-binance") {
+          await new Promise<void>((r) => { held.push(r); });
+          return HttpResponse.json({ success: true, symbols: ["BTCUSDT"], items: [], watchlists: [] });
+        }
+        return HttpResponse.json({
+          success: true, symbols: ["RELIANCE"], items: [], watchlistId: "u1", watchlistName: "Default", watchlists: [],
+        });
+      }),
+      http.get("*/api/watchlist/system/binance-futures", () => {
+        systemCalls++;
+        return HttpResponse.json({ success: true, symbols: ["BTCUSDT", "ETHUSDT"], items: [] });
+      })
+    );
+    const { result, rerender } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+
+    rerender({ selectedAccount: mockUpstoxAccount, accounts: mockAccounts, marketType: "upstox-equity" });
+    await waitFor(() => expect(result.current.watchlistSymbols).toEqual(["RELIANCE"]));
+
+    await act(async () => { releaseBinance(); await new Promise((r) => setTimeout(r, 300)); });
+    // The released Binance run must stop instead of continuing to the system list
+    expect(systemCalls).toBe(0);
+    expect(result.current.watchlistSymbols).toEqual(["RELIANCE"]);
+  });
+
+  // TA-022 / TA-027 / TA-050
+  it("subscribes without waiting for connect, gives added symbols a real handler, and releases subscriptions", async () => {
+    vi.mocked(ws.connect).mockRejectedValue(new Error("network down"));
+    const { result } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // Subscribed even though the first connect failed
+    const subscribed = vi.mocked(ws.subscribe).mock.calls.map(([symbol]) => symbol);
+    expect(subscribed.length).toBeGreaterThan(0);
+    const handler = vi.mocked(ws.subscribe).mock.calls[0][1];
+
+    // A symbol added later shares the same real handler (not the no-op addSymbol)
+    await act(async () => { await result.current.addSymbol({ symbol: "ADAUSDT" }); });
+    expect(ws.addSymbol).not.toHaveBeenCalled();
+    expect(ws.subscribe).toHaveBeenCalledWith("adausdt", handler);
+  });
+
+  it("disconnects on account switch but not on a watchlist switch", async () => {
+    recordSymbolRequests();
+    const { result, rerender } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    act(() => result.current.switchWatchlist("custom-on-A", "Custom"));
+    await waitFor(() => expect(result.current.watchlistSymbols).toEqual(["XRPUSDT"]));
+    expect(ws.disconnect).not.toHaveBeenCalled();
+    expect(ws.unsubscribe).toHaveBeenCalled(); // previous list released
+
+    rerender({ selectedAccount: mockUpstoxAccount, accounts: mockAccounts, marketType: "upstox-equity" });
+    await waitFor(() => expect(ws.disconnect).toHaveBeenCalledTimes(1));
   });
 });

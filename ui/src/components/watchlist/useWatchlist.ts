@@ -17,6 +17,8 @@ import {
   saveWatchlistPrices,
 } from "./watchlist-types";
 
+const SYSTEM_BINANCE_WATCHLIST = { id: "system-binance-futures", name: "Binance Futures" } as const;
+
 export function useWatchlist({
   selectedAccount,
   marketType = "binance-futures",
@@ -49,11 +51,35 @@ export function useWatchlist({
   const [error, setError] = useState<string | null>(null);
   const [watchlistSymbols, setWatchlistSymbols] = useState<string[]>([]);
   const [watchlists, setWatchlists] = useState<WatchlistInfo[]>([]);
-  const [currentWatchlistId, setCurrentWatchlistId] = useState<string | null>(
-    null
-  );
-  const [currentWatchlistName, setCurrentWatchlistName] =
-    useState<string>("Default Watchlist");
+  // Watchlist selection is scoped to the account it was made for (TA-021). Keeping a bare id
+  // across account switches carried e.g. "system-binance-futures" into an Upstox account, or
+  // account A's custom list into account B (where adds were written to A's list).
+  const accountId = selectedAccount?._id ?? null;
+  const accountType = selectedAccount?.accountType ?? null;
+  // What the user picked (null = the account's default list)
+  const [watchlistSelection, setWatchlistSelection] = useState<{
+    accountId: string | null;
+    id: string | null;
+    name: string;
+  }>({ accountId: null, id: null, name: "Default Watchlist" });
+  // What the server resolved for the last completed fetch (e.g. the default list's real id)
+  const [resolvedWatchlist, setResolvedWatchlist] = useState<{
+    accountId: string | null;
+    id: string | null;
+    name: string;
+  } | null>(null);
+  const selectionForAccount =
+    watchlistSelection.accountId === accountId ? watchlistSelection : null;
+  // Drives fetching. On Binance the default is the system list; using that constant (rather
+  // than null, later replaced by the resolved id) avoids a second fetch on mount (TA-026).
+  const requestedWatchlistId =
+    selectionForAccount?.id ?? (accountType === "binance" ? SYSTEM_BINANCE_WATCHLIST.id : null);
+  const resolvedForAccount = resolvedWatchlist?.accountId === accountId ? resolvedWatchlist : null;
+  const currentWatchlistId = resolvedForAccount?.id ?? requestedWatchlistId;
+  const currentWatchlistName =
+    resolvedForAccount?.name ??
+    selectionForAccount?.name ??
+    (accountType === "binance" ? SYSTEM_BINANCE_WATCHLIST.name : "Default Watchlist");
   const [showWatchlistDropdown, setShowWatchlistDropdown] = useState(false);
   const [showSymbolSearchModal, setShowSymbolSearchModal] = useState(false);
   const [isMobileWatchlistOpen, setIsMobileWatchlistOpen] = useState(false);
@@ -176,20 +202,54 @@ export function useWatchlist({
     watchlistItems.find((item) => item.symbol === selectedSymbol)?.lastPrice ||
     0;
 
-  // Track previous account to avoid unnecessary disconnects on watchlist changes
-  const prevAccountIdRef = useRef<string | null>(null);
-  const prevAccountTypeRef = useRef<"binance" | "upstox" | null>(null);
-  const shouldDisconnectRef = useRef<boolean>(false);
+  // Binance price subscriptions owned by this hook (it is the only consumer of the service).
+  // Every symbol gets the same handler, including symbols added later (TA-022), and the
+  // set is released when the list changes, so callbacks no longer pile up (TA-027).
+  const binanceSubscriptionsRef = useRef<Set<string>>(new Set());
+  const onBinancePrice = useCallback(
+    (priceUpdate: { symbol?: string }) => {
+      if (priceUpdate.symbol) {
+        pendingUpdatesRef.current.set(priceUpdate.symbol.toLowerCase(), priceUpdate);
+      }
+    },
+    []
+  );
+  const subscribeBinance = useCallback(
+    (symbol: string) => {
+      const key = symbol.toLowerCase();
+      if (binanceSubscriptionsRef.current.has(key)) return;
+      binanceSubscriptionsRef.current.add(key);
+      binanceWebSocketService.subscribe(key, onBinancePrice);
+    },
+    [onBinancePrice]
+  );
+  const unsubscribeBinance = useCallback((symbol: string) => {
+    const key = symbol.toLowerCase();
+    binanceSubscriptionsRef.current.delete(key);
+    binanceWebSocketService.unsubscribe(key);
+  }, []);
+
+  // The socket belongs to the account (and Binance segment) it was opened for. Disconnect
+  // whenever those change; the old one-run-late flag left the Binance socket open after
+  // switching to Upstox and kept the old segment after a spot/futures switch (TA-027).
+  const binanceSegment = marketType === "binance-futures" ? "usdm" : "spot";
+  useEffect(() => {
+    const subscriptions = binanceSubscriptionsRef.current; // stable Set, never reassigned
+    return () => {
+      if (accountType === "binance") {
+        subscriptions.clear();
+        binanceWebSocketService.disconnect();
+      } else if (accountType === "upstox") {
+        upstoxWebSocket.disconnect();
+      }
+    };
+  }, [accountId, accountType, binanceSegment]);
 
   // Fetch watchlist symbols from database when account changes
   useEffect(() => {
-    const prevId = prevAccountIdRef.current;
-    const prevType = prevAccountTypeRef.current;
-    const currId = selectedAccount?._id || null;
-    const currType = selectedAccount?.accountType || null;
-    const accountChanged = prevId !== currId || prevType !== currType;
-    shouldDisconnectRef.current = accountChanged;
-
+    // Responses from a superseded run (account/watchlist/market changed) are discarded (TA-026)
+    let cancelled = false;
+    const subscriptions = binanceSubscriptionsRef.current; // stable Set, never reassigned
     pendingUpdatesRef.current.clear();
 
     const fetchWatchlistSymbols = async () => {
@@ -202,14 +262,12 @@ export function useWatchlist({
         setLoading(true);
         setError(null);
 
-        const isSystemRequest =
-          currentWatchlistId?.startsWith("system-") ||
-          (selectedAccount.accountType === "binance" && !currentWatchlistId);
+        const isSystemRequest = requestedWatchlistId?.startsWith("system-") ?? false;
 
         const userWlUrl =
-          !isSystemRequest && currentWatchlistId
+          !isSystemRequest && requestedWatchlistId
             ? getApiUrl(
-                `/api/watchlist/symbols?accountId=${selectedAccount._id}&marketType=${marketType}&watchlistId=${currentWatchlistId}`
+                `/api/watchlist/symbols?accountId=${selectedAccount._id}&marketType=${marketType}&watchlistId=${requestedWatchlistId}`
               )
             : getApiUrl(
                 `/api/watchlist/symbols?accountId=${
@@ -218,6 +276,7 @@ export function useWatchlist({
               );
 
         const userRes = await fetch(userWlUrl, { headers: getAuthHeaders() });
+        if (cancelled) return;
         if (!userRes.ok) {
           const errorBody = await userRes.text();
           throw new Error(
@@ -227,12 +286,14 @@ export function useWatchlist({
           );
         }
         const userData = await userRes.json();
+        if (cancelled) return;
 
         let finalWatchlists = userData.watchlists || [];
         let finalSymbols = userData.symbols || [];
         let finalItems = userData.items || [];
-        let finalCurrentId = userData.watchlist?.id;
-        let finalCurrentName = userData.watchlist?.name;
+        // The API returns watchlistId/watchlistName at the top level (TA-029)
+        let finalCurrentId: string | null = userData.watchlistId ?? null;
+        let finalCurrentName: string | null = userData.watchlistName ?? null;
 
         if (selectedAccount.accountType === "binance") {
           const systemWl = {
@@ -250,6 +311,7 @@ export function useWatchlist({
                 { headers: getAuthHeaders() }
               );
               const sysData = await sysRes.json();
+              if (cancelled) return;
               if (sysData.success) {
                 finalSymbols = sysData.symbols;
                 finalItems = sysData.items;
@@ -267,11 +329,17 @@ export function useWatchlist({
           setWatchlists(finalWatchlists);
 
           if (isSystemRequest) {
-            setCurrentWatchlistId(finalCurrentId || "system-binance-futures");
-            setCurrentWatchlistName(finalCurrentName || "Binance Futures");
-          } else if (userData.watchlist) {
-            setCurrentWatchlistId(userData.watchlist.id);
-            setCurrentWatchlistName(userData.watchlist.name);
+            setResolvedWatchlist({
+              accountId: selectedAccount._id,
+              id: finalCurrentId || SYSTEM_BINANCE_WATCHLIST.id,
+              name: finalCurrentName || SYSTEM_BINANCE_WATCHLIST.name,
+            });
+          } else if (finalCurrentId) {
+            setResolvedWatchlist({
+              accountId: selectedAccount._id,
+              id: finalCurrentId,
+              name: finalCurrentName || "Default Watchlist",
+            });
           }
 
           if (finalSymbols.length > 0) {
@@ -307,6 +375,7 @@ export function useWatchlist({
               try {
                 const pricesRes = await fetch(getApiUrl("/api/prices"));
                 const pricesData = await pricesRes.json();
+                if (cancelled) return;
                 if (pricesData.success && pricesData.prices) {
                   setWatchlistItems((prev) =>
                     prev.map((item) => {
@@ -332,37 +401,13 @@ export function useWatchlist({
             }
 
             if (selectedAccount?.accountType === "binance") {
-              const segment =
-                marketType === "binance-futures" ? "usdm" : "spot";
-
-              binanceWebSocketService
-                .connect(segment, false)
-                .then(() => {
-                  finalSymbols.forEach((symbol: string) => {
-                    binanceWebSocketService.subscribe(
-                      symbol.toLowerCase(),
-                      (priceUpdate: {
-                        symbol?: string;
-                        lastPrice?: string;
-                        priceChange?: string;
-                        priceChangePercent?: string;
-                        volume?: string;
-                        high?: string;
-                        low?: string;
-                      }) => {
-                        if (priceUpdate.symbol) {
-                          pendingUpdatesRef.current.set(
-                            priceUpdate.symbol.toLowerCase(),
-                            priceUpdate
-                          );
-                        }
-                      }
-                    );
-                  });
-                })
-                .catch((err) => {
-                  console.error("Failed to connect to Binance WebSocket:", err);
-                });
+              // Register callbacks independently of the connect result: the service routes
+              // messages by symbol once (re)connected. Waiting on connect() meant a failed
+              // first attempt left every symbol without a callback, even after reconnecting.
+              finalSymbols.forEach((symbol: string) => subscribeBinance(symbol));
+              binanceWebSocketService.connect(binanceSegment, false).catch((err) => {
+                console.error("Failed to connect to Binance WebSocket:", err);
+              });
             } else if (selectedAccount?.accountType === "upstox") {
               upstoxWebSocket.connect(
                 finalSymbols,
@@ -385,6 +430,7 @@ export function useWatchlist({
 
         setLoading(false);
       } catch (err) {
+        if (cancelled) return;
         console.error("Failed to fetch watchlist symbols:", err);
         setError(
           err instanceof Error ? err.message : "Failed to load watchlist data"
@@ -397,15 +443,14 @@ export function useWatchlist({
     fetchWatchlistSymbols();
 
     return () => {
-      if (!shouldDisconnectRef.current) return;
-      if (prevAccountTypeRef.current === "binance") {
-        binanceWebSocketService.disconnect();
-      } else if (prevAccountTypeRef.current === "upstox") {
-        upstoxWebSocket.disconnect();
-      }
+      cancelled = true;
+      // Release this run's price subscriptions; the next run subscribes its own list
+      subscriptions.forEach((symbol) => binanceWebSocketService.unsubscribe(symbol));
+      subscriptions.clear();
     };
+    // Keyed on primitives: a re-created but equal account object must not refetch
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAccount, marketType, currentWatchlistId]);
+  }, [accountId, accountType, marketType, requestedWatchlistId]);
 
   // Throttled update effect - optimized with requestAnimationFrame batching
   useEffect(() => {
@@ -475,11 +520,6 @@ export function useWatchlist({
       }
     };
   }, []);
-
-  useEffect(() => {
-    prevAccountIdRef.current = selectedAccount?._id || null;
-    prevAccountTypeRef.current = selectedAccount?.accountType || null;
-  }, [selectedAccount]);
 
   const handleSort = (key: keyof WatchlistItem) => {
     setSortConfig((current) => ({
@@ -604,7 +644,7 @@ export function useWatchlist({
         }
 
         if (selectedAccount.accountType === "binance") {
-          binanceWebSocketService.addSymbol(item.symbol);
+          subscribeBinance(item.symbol); // real price handler, not a no-op (TA-022)
         } else if (selectedAccount.accountType === "upstox") {
           upstoxWebSocket.addSymbol(item.symbol);
         }
@@ -659,7 +699,7 @@ export function useWatchlist({
       }
 
       if (selectedAccount.accountType === "binance") {
-        binanceWebSocketService.removeSymbol(symbol);
+        unsubscribeBinance(symbol);
       } else if (selectedAccount.accountType === "upstox") {
         upstoxWebSocket.removeSymbol(symbol);
       }
@@ -675,11 +715,10 @@ export function useWatchlist({
 
   const switchWatchlist = useCallback(
     (watchlistId: string, watchlistName: string) => {
-      setCurrentWatchlistId(watchlistId);
-      setCurrentWatchlistName(watchlistName);
+      setWatchlistSelection({ accountId, id: watchlistId, name: watchlistName });
       setShowWatchlistDropdown(false);
     },
-    []
+    [accountId]
   );
 
   const handleOrderPlaced = useCallback(() => {}, []);
@@ -779,8 +818,8 @@ export function useWatchlist({
         } else if (selectedAccount?.accountType === "binance") {
           switchWatchlist("system-binance-futures", "Binance Futures");
         } else {
-          setCurrentWatchlistId(null);
-          setCurrentWatchlistName("Default Watchlist");
+          setWatchlistSelection({ accountId, id: null, name: "Default Watchlist" });
+          setResolvedWatchlist(null);
           setWatchlistSymbols([]);
           setWatchlistItems([]);
         }
