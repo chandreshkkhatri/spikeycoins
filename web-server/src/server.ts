@@ -8,6 +8,7 @@ import session from "express-session";
 import dotenv from "dotenv";
 import path from "path";
 import { isOriginAllowed } from "./lib/cors-utils";
+import { redactUrl, requiredSecret } from "./lib/secrets";
 
 // Load environment variables
 dotenv.config();
@@ -95,7 +96,8 @@ app.use(cookieParser());
 // Session middleware
 app.use(
   session({
-    secret: process.env.SESSION_SECRET || "spikey-coins-secret-key",
+    // No committed fallback in production (TA-072)
+    secret: requiredSecret("SESSION_SECRET", "spikey-coins-secret-key"),
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -106,7 +108,9 @@ app.use(
   })
 );
 
-// Logging middleware
+// Logging middleware. Access logs record the URL, and SSE requests carry the access token
+// in the query string (EventSource can't send headers), so credentials are redacted (TA-071).
+morgan.token("url", (req) => redactUrl((req as express.Request).originalUrl || req.url));
 if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
 } else {

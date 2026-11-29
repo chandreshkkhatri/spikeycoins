@@ -1,6 +1,16 @@
 import crypto from 'crypto';
 
 const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || 'default-unsafe-key-change-in-production';
+
+// Deliberately NOT a hard failure (unlike JWT_SECRET/SESSION_SECRET): if production has been
+// running on the fallback, stored API keys are encrypted with it, and refusing to start or
+// switching keys would make them undecryptable. Rotating needs a re-encryption migration (TA-072).
+if (process.env.NODE_ENV === 'production' && !process.env.ENCRYPTION_KEY) {
+  console.error(
+    '[SECURITY] ENCRYPTION_KEY is not set in production: stored broker API keys are encrypted ' +
+      'with a key that is committed in the source. Set ENCRYPTION_KEY and re-encrypt existing keys.',
+  );
+}
 const IV_LENGTH = 16;
 
 /**
