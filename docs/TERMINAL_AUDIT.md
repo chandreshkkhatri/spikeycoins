@@ -96,10 +96,10 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | ID | Finding | Status |
 |---|---|---|
 | **TA-060** | **Order bodies are Binance-shaped and passed straight to `placeOrder`.** Place, close, SL and TP all fail. | 🟥 |
-| **TA-061** | **Orders are mapped from the wrong fields** (`id`/`side`/`type` become `''`). All day orders are listed regardless of status, and cancel calls `DELETE /orders/` with an empty id. | 🟥 |
-| **TA-062** | **Funds read the wrong fields** and always show 0. | 🟥 |
-| **TA-063** | **The live feed's `/authorize` call has no auth header** and retries forever. Quotes are POSTed to a GET route. Instrument keys fall back to `NSE_EQ\|SYMBOL`, which is invalid. | 🟥 |
-| **TA-064** | **Interval substitution is wrong.** For example, "1M" lowercases to "1m" and returns 1-minute candles. `toDate` is sent as an ISO datetime, but the API expects `YYYY-MM-DD`. | 🟥 |
+| **TA-061** | **Orders are mapped from the wrong fields** (`id`/`side`/`type` become `''`). All day orders are listed regardless of status, and cancel calls `DELETE /orders/` with an empty id. | ✅ |
+| **TA-062** | **Funds read the wrong fields** and always show 0. | ✅ |
+| **TA-063** | **The live feed's `/authorize` call has no auth header** and retries forever. Quotes are POSTed to a GET route. Instrument keys fall back to `NSE_EQ\|SYMBOL`, which is invalid. | 🟨 |
+| **TA-064** | **Interval substitution is wrong.** For example, "1M" lowercases to "1m" and returns 1-minute candles. `toDate` is sent as an ISO datetime, but the API expects `YYYY-MM-DD`. | ✅ |
 | **TA-065** | **Add-symbol drops `instrument_key`.** The same symbol on NSE and BSE collides. | 🟥 |
 
 Recommendation: hide Upstox on the terminal until it's addressed as its own project.
@@ -176,6 +176,8 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | 2026-11-29 | TA-045 | New `getCandlePeriod()`: weekly candles align to Monday 00:00 UTC, monthly to calendar months; intraday/daily keep epoch alignment. Used for live-candle bucketing and countdowns. (Upstox IST sessions remain part of the Upstox work.) | `MultiTimeframeChart.test.tsx` ×3 |
 | 2026-11-29 | TA-046 | A candle close refreshes only the slots whose candle closed. The fresh page is merged into the series (older loaded history is kept), the view is kept unless the user was at the live edge, and the refresh takes a per-chart load token. | `MultiTimeframeChart.test.tsx` (pinned clock) |
 | 2026-11-29 | TA-047, TA-048 | `loadMoreHistory` applies a page only if the chart's load token, object and timeframe are unchanged, and merges into the series' current data. At the 2000-candle cap it keeps the newest of the *fetched* candles that fit (adjusting the view by what was kept) and stops paging, instead of discarding the page just fetched. Fixed by code review; the scroll-driven loader isn't covered by the chart stub. | — |
+
+| 2026-11-29 | Upstox, cheap parts (decision: fix the clear-cut bugs, leave order placement) | **TA-063 (partial):** the feed's `/authorize` and quotes calls go through the authenticated `api` client. Quotes is a GET with `instruments` as the route expects, and a plain 401 no longer retries forever. The instrument-key fallback (`NSE_EQ\|SYMBOL`) remains open. **TA-064:** `mapUpstoxInterval` keeps "1M" as month (it was lower-cased to "1m", i.e. 1-minute), and `toUpstoxDate` sends `YYYY-MM-DD` to the historical API. **TA-061:** Upstox orders map `order_id`/`trading_symbol`/`transaction_type`/`order_type`/`trigger_price`/`filled_quantity`, so cancel gets a real id. Statuses are normalised (`trigger pending` → `TRIGGER_PENDING`) and completed/rejected/cancelled orders are not listed. **TA-062:** funds read `funds.availableBalance`/`totalBalance`. **Not verified against a live Upstox account.** TA-060 (order placement) and TA-065 remain open (BG-040). The two feed-client changes are covered by type-check/review only. | `historical-data.test.ts` ×2, `trading-data-context.refresh.test.tsx` |
 
 **Deploy note (TA-072):** before deploying, make sure production sets `JWT_SECRET` and `SESSION_SECRET`, or the server will not start. The local `.env` does not set `JWT_SECRET`. If production didn't either, every access token so far was signed with a secret that is in the repository, so anyone could have forged a token for any user. Treat that as a possible exposure. Rotating `JWT_SECRET` only invalidates 30-minute access tokens; refresh tokens are random values stored in the DB, so sessions recover on the next refresh.
 
