@@ -269,6 +269,22 @@ Every regression test above was mutation-checked: it fails when its fix is rever
 
 **Note:** npm reports `jsdom` "latest" as 27.0.1, which is *older* than the installed 29.1.1. Leave it as is.
 
+**Major upgrades status (2026-11-29/30)**, one commit each, all with type-check, tests and build green:
+
+| Upgrade | Status | Notes |
+|---|---|---|
+| Node 24 LTS | ✅ | `.nvmrc`, `engines >=24`, `@types/node` 24. The self-hosted prod server must have Node 24 installed before deploy. |
+| Express 5 | ✅ | `routeParam()` helper for the `string \| string[]` param types. `defaultEmptyBody` middleware restores `req.body = {}`. Route-registration and HTTP tests added. `@types/express` 5 enforced via a pnpm override. |
+| Mongoose 9 | ✅ | Pre hooks without `next`, and `returnDocument`. Found and fixed the plaintext-credential bug along the way; see the credential note above and `scripts/reencrypt-account-credentials.cjs`. |
+| ESLint 9 flat config (backend) | ✅ | Same rules; `caughtErrors: "none"` keeps the old behaviour. |
+| lucide-react 1.x | ✅ | No icon renames needed (old names are aliases). |
+| jest-dom 8 | ✅ | |
+| msw 3 | ⏸ deferred | Under jsdom, msw 3's fetch interceptor rejects jsdom's `AbortSignal` ("Expected signal to be an instance of AbortSignal"), so nothing is intercepted. Stay on 2.15. |
+| Tailwind 4 | ✅ | Official upgrade tool, plus a revert of 18 false `variant="outline"` → `"outline-solid"` rewrites. Border-colour and button-cursor compatibility layers added. **Needs a visual check in a browser.** |
+| TypeScript 7 | ⏸ deferred → **TS 6.0.3** | TS 7 drops the classic compiler API that typescript-eslint, ts-node-dev and Next's type-check use. On TS 6 the backend keeps node10 resolution via `ignoreDeprecations`. Moving to node16/nodenext (dynamic `import()` and ESM interop, e.g. `@google/genai`) is the prerequisite for TS 7. |
+
+Not yet done (not in the agreed list): helmet 8, dotenv 18, web-push 4, protobufjs 8 (backend), @google/genai 3, vitest 5, ESLint 10, @tanstack/react-table 9; plus the 10 new `@next/next/no-location-assign-relative-destination` warnings.
+
 ### Ordering rules
 
 1. Get type-check and tests green first (TA-000). Never upgrade on a red build.
