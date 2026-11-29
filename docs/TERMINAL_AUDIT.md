@@ -10,6 +10,8 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | Watchlist shell | `Watchlist.tsx`, `useWatchlist.ts`, `SymbolSearchModal.tsx`, `WatchlistItemRow.tsx`, `WatchlistContextMenu.tsx`, `account-context.tsx` |
 | Backend touched | `web-server/src/routes/{orders,trading,positions,funds,watchlist,search,historical-data,upstox}.ts`, `binance-futures-order.service.ts`, `binance-futures.service.ts`, `auth-middleware.ts` |
 
+**Related:** [TERMINAL_PRODUCT_AUDIT.md](TERMINAL_PRODUCT_AUDIT.md) is a separate product audit of the same page (IDs `T-xx`, backlog BG-031–034), developed in parallel on `origin/development`. This audit's backlog items are BG-035–042.
+
 **Verification:** every finding was traced through the code. Findings marked ✔ were also re-checked by hand against the source. **PLAUSIBLE** means the code path is real, but the impact depends on how the exchange or runtime behaves, and that wasn't checked live.
 
 **Status legend:** 🟥 Open · 🟨 In progress · ✅ Fixed
@@ -152,6 +154,16 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 
 | 2026-11-29 | TA-013 | SL/TP are validated against the mark price, and for LIMIT entries also against the limit price, **before** the entry is placed. An invalid stop rejects the whole order ("… Order not placed.") instead of opening an unprotected position. Algo SL/TP lookups use `orderType`. Replacement is now targeted: MARKET entries replace only the existing `closePosition` order of the kind being placed (an SL-only order keeps the existing TP); LIMIT entries cancel nothing; stop *entry* orders and quantity-based stops are never cancelled. **Behaviour change:** a wrong-side SL/TP now fails the request instead of returning a warning. | `binance-futures-order.service.test.ts` ×5 (+1 updated) |
 | 2026-11-29 | TA-012 | Decision: fail closed. Binance spot orders carrying SL/TP are rejected with a 400 and are not placed. Plain spot orders still work. **Consequence:** the order form requires an SL, so spot accounts currently can't trade from the terminal. Real spot protection (STOP_LOSS/OCO after fill) is a separate feature. | `orders.test.ts` |
+
+### Reconciliation with upstream (rebase onto `origin/development`, 2026-11-29)
+
+Upstream had fixed several of the same findings independently. The rebase kept upstream's implementation where it covered the finding, and re-applied only what upstream lacked:
+
+- **TA-000, TA-002:** upstream had the same fixes (including `await cached`). Upstream keeps the 5s candle-fetch timer (now cancellable) instead of `waitForData`. This branch additionally moves the client futures ticker (`binance-websocket.ts`) to `/market/ws` (consistent with `docs/BINANCE_MARKET_FEEDS.md`) and the user-data streams to `/private`. These two are not yet verified against Binance.
+- **TA-001, TA-017:** upstream's sizing key (`account:symbol:%:balance:leverage:stepSize`) and its verified-funds readiness gate replace this branch's key. The $1000 fallback is gone upstream. Clearing quantity/SL/TP on symbol switch is kept from this branch.
+- **TA-010:** upstream added entry-price, leverage-cap, available-funds and TP-validity checks. `validateSlTpSides` runs after them.
+- **TA-003:** upstream's scope guard (`currentScope` + per-scope dedupe + `dataScope`/`asOf`) is the base. Kept from this branch: forced refresh (`refreshAll({ force })`, `fresh=1`), a per-scope request sequence, replacing state on account switch, the save guard, error surfacing on a failed summary, and the memoised context value. The symbol-tagged `symbolInfo` derivation was dropped; upstream's readiness gate refuses to trade on another symbol's rules. Tests: upstream's `trading-data-context.test.tsx` plus `trading-data-context.refresh.test.tsx`.
+- **TA-004, TA-040, TA-041:** fully superseded by upstream's `MarketDepth` rewrite (futures `b`/`a` parsing, remount per stream key, no mock book, reconnect watchdog). This branch's commit was dropped, and `parseDepthMessage` no longer exists.
 
 Every regression test above was mutation-checked: it fails when its fix is reverted.
 
