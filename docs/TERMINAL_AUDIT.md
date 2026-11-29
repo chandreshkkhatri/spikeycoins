@@ -10,11 +10,18 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | Watchlist shell | `Watchlist.tsx`, `useWatchlist.ts`, `SymbolSearchModal.tsx`, `WatchlistItemRow.tsx`, `WatchlistContextMenu.tsx`, `account-context.tsx` |
 | Backend touched | `web-server/src/routes/{orders,trading,positions,funds,watchlist,search,historical-data,upstox}.ts`, `binance-futures-order.service.ts`, `binance-futures.service.ts`, `auth-middleware.ts` |
 
-**Related:** [TERMINAL_PRODUCT_AUDIT.md](TERMINAL_PRODUCT_AUDIT.md) is a separate product audit of the same page (IDs `T-xx`, backlog BG-031–034), developed in parallel on `origin/development`. This audit's backlog items are BG-035–042.
+**Related:** [TERMINAL_PRODUCT_AUDIT.md](TERMINAL_PRODUCT_AUDIT.md) is a separate product audit of the same page (IDs `T-xx`, backlog BG-031–034), developed in parallel on `origin/development`. This audit's backlog items are BG-035–047.
 
 **Verification:** every finding was traced through the code. Findings marked ✔ were also re-checked by hand against the source. **PLAUSIBLE** means the code path is real, but the impact depends on how the exchange or runtime behaves, and that wasn't checked live.
 
 **Status legend:** 🟥 Open · 🟨 In progress · ✅ Fixed
+
+**Current status (2026-11-29):** 52 of 57 findings fixed, 1 partly fixed, 4 open.
+
+- **Open:** TA-028 (selected symbol after switching to an account with an empty watchlist), TA-053 (minor chart issues), TA-060 and TA-065 (Upstox order placement and instrument keys, BG-040).
+- **Partly fixed:** TA-063 (Upstox feed). The instrument-key fallback is still open.
+- **Action items for deployers:** see the credential note and the TA-072 deploy note under the progress log.
+- **Dependency upgrades:** done except msw 3 and TypeScript 7 (see the watch-list at the end).
 
 ---
 
@@ -215,14 +222,14 @@ Every regression test above was mutation-checked: it fails when its fix is rever
 
 ## Fix plan
 
-| Phase | Items |
-|---|---|
-| 1 — Build green | TA-000 |
-| 2 — Money at risk | TA-001, TA-010, TA-011 (+ regression tests) |
-| 3 — Data correctness | TA-002, TA-003, TA-004, then one guarded refresh path in `trading-data-context` (request tagging, cache bypass after changes, error surfacing) covering TA-016, TA-025 and TA-030 |
-| 4 — Visible breakage | TA-005, TA-020, TA-070, TA-023 |
-| 5 — Rest of §2–4 | by severity |
-| 6 — Upstox | §5, as its own project |
+| Phase | Items | Status |
+|---|---|---|
+| 1 — Build green | TA-000 | ✅ |
+| 2 — Money at risk | TA-001, TA-010, TA-011 (+ regression tests) | ✅ |
+| 3 — Data correctness | TA-002, TA-003, TA-004, then one guarded refresh path in `trading-data-context` (request tagging, cache bypass after changes, error surfacing) covering TA-016, TA-025 and TA-030 | ✅ |
+| 4 — Visible breakage | TA-005, TA-020, TA-070, TA-023 | ✅ |
+| 5 — Rest of §2–4 | by severity | ✅ except TA-028, TA-053 |
+| 6 — Upstox | §5, as its own project | 🟨 clear-cut fixes done; BG-040 |
 
 ---
 
@@ -269,7 +276,7 @@ Every regression test above was mutation-checked: it fails when its fix is rever
 
 **Note:** npm reports `jsdom` "latest" as 27.0.1, which is *older* than the installed 29.1.1. Leave it as is.
 
-**Major upgrades status (2026-11-29/30)**, one commit each, all with type-check, tests and build green:
+**Major upgrades status (2026-11-29)**, one commit each, all with type-check, tests and build green:
 
 | Upgrade | Status | Notes |
 |---|---|---|

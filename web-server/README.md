@@ -1,229 +1,181 @@
 # Spikey Coins Express Backend
 
-Express backend for the Spikey Coins trading platform.
+Express 5 backend for the Spikey Coins trading platform.
 
 ## Features
 
-- **RESTful API** for trading operations
-- **Multi-broker support** (Kite, Upstox, Binance)
-- **MongoDB** for data persistence
-- **TypeScript** for type safety
-- **Rate limiting** for API calls
-- **Session management** for OAuth flows
+- **REST API** for trading operations across **Upstox** and **Binance** (Spot + USD-M Futures)
+- **MongoDB** (Mongoose 9) for persistence, with credentials encrypted at rest
+- **Real-time feeds**: Binance ticker service, per-account order monitor (fills, SL/TP auto-cancel)
+- **Trade journal** sync from Binance fills, **Trading Gym**, market research (Gemini)
+- **TypeScript 6**, Vitest tests, ESLint 9 flat config
 
 ## Getting Started
 
 ### Prerequisites
 
-- Node.js >= 24 (LTS; see the repo-root `.nvmrc`)
-- MongoDB (local or remote)
-- Trading account credentials (Kite/Upstox/Binance)
+- Node.js 24 LTS (repo-root `.nvmrc`) and pnpm
+- MongoDB (local or Atlas)
+- Broker credentials (Upstox / Binance) for live trading
 
 ### Installation
 
 ```bash
 cd web-server
-npm install
+pnpm install
 ```
 
 ### Configuration
-
-1. Copy `.env.example` to `.env`:
 
 ```bash
 cp .env.example .env
 ```
 
-2. Update the `.env` file with your configuration:
-   - MongoDB connection string
-   - API keys for trading platforms
-   - Session secret
-   - CORS allowed origins
+Set at least `MONGODB_URI`, `JWT_SECRET`, `SESSION_SECRET`, `ENCRYPTION_KEY` and `ALLOWED_ORIGINS`. See [Environment Variables](#environment-variables).
 
 ### Running the Server
 
-#### Development
-
 ```bash
-npm run dev
+pnpm dev            # ts-node-dev with reload, http://localhost:8000
+pnpm build          # tsc → dist/
+pnpm start          # node dist/server.js
+pnpm start:debug    # with the Node inspector on 9229
 ```
 
-Server will start on `http://localhost:8000` with hot reload enabled.
+## API Endpoints
 
-#### Production
+All `/api` routes except auth, health and public market data require `Authorization: Bearer <access token>`. Routes that act on a broker account also take an `accountId` and verify ownership (`requireAccountAccess`).
 
-```bash
-npm run build
-npm start
-```
+#### Authentication (`/api/auth`)
 
-#### Debug Mode
+- `POST /register` (invite code required), `POST /login`, `POST /refresh` (rotates the refresh token)
+- `GET /status`, `GET|POST /logout`
+- `GET /google`, `GET /google/callback`: Google OAuth
+- `GET|POST /upstox/login`, `GET /upstox/callback`, `POST /upstox/sandbox-token`: Upstox OAuth
+- `POST /binance/validate`: validate Binance API keys
 
-```bash
-npm run start:debug
-```
+#### Accounts (`/api/accounts`)
 
-Server will start with Node.js inspector on port 9229.
+- `GET /`, `POST /`, `GET /:id`, `PUT|PATCH /:id`, `DELETE /:id` (deactivate)
 
-### API Endpoints
+#### Trading
 
-#### Authentication
-
-- `GET /api/auth/status` - Check authentication status
-- `GET /api/auth/logout` - Logout
-
-**Kite Authentication:**
-
-- `GET /api/auth/kite/login?accountId=xxx` - Initiate Kite login
-- `POST /api/auth/kite/login` - Get Kite login URL (JSON)
-- `GET /api/auth/kite/callback` - Kite OAuth callback
-- `GET /api/auth/kite/session` - Check Kite session status
-
-**Upstox Authentication:**
-
-- `GET /api/auth/upstox/login?accountId=xxx` - Initiate Upstox login
-- `POST /api/auth/upstox/login` - Get Upstox login URL (JSON)
-- `GET /api/auth/upstox/callback` - Upstox OAuth callback
-
-#### Account Management
-
-- `GET /api/accounts?userId=xxx` - Get all accounts for a user
-- `POST /api/accounts` - Create a new account
-- `GET /api/accounts/:id` - Get account details
-- `PUT /api/accounts/:id` - Update account
-- `DELETE /api/accounts/:id` - Delete (deactivate) account
-
-#### Trading Operations
-
-- `GET /api/funds?accountId=xxx` - Get funds/margins
-- `GET /api/holdings?accountId=xxx` - Get holdings
-- `GET /api/positions?accountId=xxx` - Get positions
-- `GET /api/orders?accountId=xxx` - Get orders
-- `POST /api/orders/place` - Place a new order
-- `PUT /api/orders/modify` - Modify an order
-- `DELETE /api/orders/cancel` - Cancel an order
+- `GET /api/trading/summary?accountId&symbol[&fresh=1]`: aggregated positions, orders, funds and verified symbol rules for the Terminal. `fresh=1` bypasses the 10s server cache. Responses are `no-store`.
+- `GET /api/funds`, `GET /api/positions`, `GET /api/holdings`
+- `GET /api/orders`, `POST /api/orders/place`, `PUT /api/orders/modify`, `DELETE /api/orders/:orderId`
+  - Futures orders with `stopLoss`/`takeProfit` are validated against mark price (and limit price) **before** the entry is placed; an invalid stop rejects the order.
+  - MARKET entries replace only the existing `closePosition` stop of the same kind; LIMIT entries add quantity-based reduce-only stops.
+  - Reduce-only orders skip MIN_NOTIONAL. Binance **spot** orders with SL/TP are rejected (BG-042).
+- `GET /api/binance/position-details`, `GET /order-history`, `GET /trade-history`, `POST /leverage`, `POST /margin-type`, `GET /price`, `GET /ticker`, `GET /exchange-info`, `GET /test`
 
 #### Market Data
 
-- `GET /api/historical-data` - Get historical data
-- `GET /api/upstox/market-data/ltp` - Get LTP (Upstox)
-- `GET /api/upstox/market-data/ohlc` - Get OHLC (Upstox)
-- `GET /api/upstox/market-data/quotes` - Get quotes (Upstox)
+- `GET /api/historical-data?vendor&symbol&interval[&fromDate&toDate&accountId&marketType]`: candles. Cached closed candles are served only when they fully cover the range.
+- `GET /api/prices`, `GET /api/prices/:symbol`, `GET /api/prices/service/stats`
+- `GET /api/search/symbols?query&vendor`: authenticated. Binance results come from cached USD-M Futures exchange info (`market=spot` for spot).
+- `GET /api/upstox/market-data/{ltp,ohlc,quotes,authorize,proto}`, `POST /api/upstox/instruments/resolve`
+- `/api/ticker…`, `/api/market/overview…`, `/api/summaries`: market-watch data (crypto module)
+- `GET /api/markets/{health,tickers,tickers/:symbol,candles/:symbol,providers}`
 
-#### Watchlists
+#### Watchlists (`/api/watchlist`)
 
-- `GET /api/watchlist?userId=xxx` - Get watchlists
-- `POST /api/watchlist` - Create watchlist
-- `GET /api/watchlist/symbols?watchlistId=xxx` - Get watchlist symbols
+- `GET /`, `POST /`, `DELETE /:id`
+- `GET /symbols`, `POST /symbols`, `DELETE /symbols?symbol&(watchlistId | accountId+marketType)`
+- `GET /system/:type`: system watchlists (e.g. `binance-futures`)
+- Inputs are validated: ObjectId ids, slug `marketType`, symbol pattern, names up to 50 characters.
 
-#### Trading Gym & Methodology Trainer
+#### Journal (`/api/journal`)
 
-- `GET /api/gym/rules` - Get methodology rules, setup types & risk parameters
-- `POST /api/gym/session` - Create a new paper trading gym session (`FREE` or `METHOD`)
-- `POST /api/gym/session/:id/thesis/preview` - Validate thesis, ATR breathing room & calculate quantity
-- `POST /api/gym/session/:id/trade` - Place trade gated by server thesis validation & risk governor
-- `POST /api/gym/session/:id/abandon` - Abandon an active session
-- `GET /api/gym/session/:id/scorecard` - Get process scorecard & process-vs-P&L metrics
-- `GET /api/gym/drills` - List available perception drills (pivots, momentum, alignment)
-- `POST /api/gym/drills/:id/submit` - Submit drill answers for grading
+- `POST /sync`, `GET /sync/stream` (Server-Sent Events; `?token=` accepted here), `GET /sync/status`
+- `GET /trades`, `GET /stats`, `GET /chart/equity`, `GET /chart/daily-pnl`
 
-#### Utilities
+#### Trading Gym (`/api/gym`)
 
-- `GET /health` - Health check
-- `GET /api/search/symbols?query=xxx` - Search symbols
+- `GET /rules`, `GET /session/active`, `POST /session/new`, `GET /session/:id`, `GET /sessions`
+- `POST /session/:id/{wait,thesis/preview,trade,trade/cancel,close,modify-stop,abandon,reveal}`
+- `GET /session/:id/scorecard`, `GET /stats`, `GET /chart/process-vs-pnl`, `GET /chart/equity`
+- `POST /drills/start`, `POST /drills/:id/submit`, `GET /drills/history`
+
+#### Other
+
+- `/api/notifications`: `GET /vapid-public-key`, `POST /subscribe`, `DELETE /unsubscribe`, `GET /subscriptions`, `POST /test`
+- `/api/settings`: `GET /`, `PUT|PATCH /`
+- `/api/invites`: `POST /`, `GET /`, `DELETE /:code`
+- `/api/admin` (admin role): status, users and roles, research jobs, market-cap sync, system info, logs
+- `GET /health`
 
 ## Project Structure
 
 ```
 web-server/
+├── scripts/
+│   └── reencrypt-account-credentials.cjs  # Re-encrypt plaintext credentials (dry run by default)
 ├── src/
-│   ├── gym/               # Pure domain module (TA math, rules, governor, drills, scoring)
-│   ├── lib/               # Core services & utilities
-│   │   ├── broker-factory.ts          # Unified broker client factory
-│   │   ├── binance-service.ts         # Binance API client
-│   │   ├── binance-price-service.ts   # Binance ticker WebSocket (futures)
-│   │   ├── binance-order-monitor.ts   # Binance order fill tracking
-│   │   ├── kiteconnect-service.ts     # Zerodha Kite API
-│   │   ├── upstox-service.ts          # Upstox API
-│   │   ├── encryption.ts              # AES-256-GCM for API keys
-│   │   ├── journal-sync-service.ts    # Trade history synchronization
-│   │   ├── push-notification-service.ts  # Web push (VAPID)
-│   │   ├── auth-middleware.ts         # Session & account access control
-│   │   ├── format-utils.ts            # Response formatting helpers
-│   │   └── mongodb.ts, limiter.ts, async-handler.ts
-│   ├── models/            # MongoDB schemas (14 models)
-│   │   ├── account.ts, user.ts, session.ts, refresh-token.ts
-│   │   ├── watchlist.ts, journal-trade.ts, journal-sync.ts
-│   │   ├── instrument.ts, gym-session.ts, historical-data-cache.ts
-│   │   ├── push-subscription.ts, user-settings.ts, app-config.ts, invite.ts
-│   ├── routes/            # API endpoints (20 route modules)
-│   │   ├── auth.ts, accounts.ts, trading.ts, orders.ts
-│   │   ├── positions.ts, holdings.ts, funds.ts, prices.ts
-│   │   ├── binance.ts, upstox.ts, watchlist.ts, historical-data.ts
-│   │   ├── journal.ts, notifications.ts, settings.ts, gym.ts
-│   │   ├── invite.ts, admin.ts, search.ts, db.ts
-│   ├── crypto/            # Market data microservice (independent)
-│   │   └── (Binance 24hr ticker, candlestick caching, Gemini research)
-│   ├── proto/             # Protocol buffers (MarketDataFeed.proto)
-│   ├── jobs/              # Background cron jobs (e.g., researchCron)
-│   └── server.ts          # Main Express server
+│   ├── gym/                 # Pure domain module (TA math, rules, governor, drills, scoring)
+│   ├── lib/
+│   │   ├── broker-factory.ts              # Unified broker client factory
+│   │   ├── binance-service.ts, binance-futures.service.ts, binance-spot.service.ts
+│   │   ├── binance-futures-order.service.ts  # Futures order placement with SL/TP safety rules
+│   │   ├── binance-price-service.ts       # Futures ticker WebSocket (+ silence watchdog)
+│   │   ├── binance-order-monitor.ts       # Order fill tracking, SL/TP auto-cancel
+│   │   ├── upstox-service.ts              # Upstox API
+│   │   ├── candle-cache.ts                # Closed-candle cache rules (read/write)
+│   │   ├── encryption.ts                  # AES-256-CBC for credentials
+│   │   ├── secrets.ts                     # requiredSecret(), redactUrl()
+│   │   ├── auth-middleware.ts             # requireAuth, requireAccountAccess, JWT
+│   │   ├── route-params.ts, express-compat.ts  # Express 5 helpers
+│   │   ├── journal-sync-service.ts, push-notification-service.ts
+│   │   └── format-utils.ts, limiter.ts, async-handler.ts, mongodb.ts
+│   ├── models/              # Mongoose schemas (account, user, refresh-token, watchlist,
+│   │                        # journal-*, instrument, gym-*, historical-data-cache,
+│   │                        # push-subscription, user-settings, app-config, invite)
+│   ├── routes/              # API endpoints (auth/ is split by provider)
+│   ├── crypto/              # Market data module (ticker, candles, overview, research)
+│   ├── markets/             # Multi-provider markets API
+│   ├── proto/               # Protocol buffers (Upstox MarketDataFeed)
+│   ├── jobs/                # Background cron jobs (e.g., researchCron)
+│   └── server.ts            # Express app
+├── eslint.config.mjs
 ├── package.json
-├── tsconfig.json
-└── .env
+└── tsconfig.json
 ```
 
 ## Development
 
-### Type Checking
-
 ```bash
-npm run type-check
+pnpm type-check
+pnpm test           # vitest run
+pnpm lint           # eslint src (flat config)
+pnpm lint:fix
+pnpm build
 ```
-
-### Linting
-
-```bash
-npm run lint
-npm run lint:fix
-```
-
-### Building
-
-```bash
-npm run build
-```
-
-Build output will be in the `dist/` directory.
 
 ## Environment Variables
 
-| Variable          | Description                            | Default                                     |
-| ----------------- | -------------------------------------- | ------------------------------------------- |
-| `PORT`            | Server port                            | 8000                                        |
-| `NODE_ENV`        | Environment                            | development                                 |
-| `MONGODB_URI`     | MongoDB connection string              | mongodb://localhost:27017/spikey-coins      |
-| `ALLOWED_ORIGINS` | CORS allowed origins (comma-separated) | http://localhost:8000,http://localhost:5173 |
-| `SESSION_SECRET`  | Session encryption secret              | (required)                                  |
+| Variable | Description | Notes |
+| --- | --- | --- |
+| `PORT` | Server port | default 8000 |
+| `NODE_ENV` | `development` / `production` | |
+| `MONGODB_URI` | MongoDB connection string | `DATABASE_NAME` optional |
+| `JWT_SECRET` | Signs access tokens | **required in production** |
+| `SESSION_SECRET` | Signs the OAuth session cookie | **required in production** |
+| `ENCRYPTION_KEY` | Credential encryption key | set in production; rotation needs re-encryption (BG-043) |
+| `ALLOWED_ORIGINS` | CORS allowlist (comma-separated) | |
+| `BASE_URL`, `FRONTEND_URL` | Callback / redirect URLs | |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Google OAuth | |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push | |
+| `GEMINI_API_KEY`, `AI_MODEL` | Market research | optional |
+| `COINGECKO_API_KEY` | Market-cap data | optional |
+| `DEMO_BINANCE_*`, `DEMO_ACCOUNT_NAME` | Shared demo (testnet) account | optional |
 
 ## Security Notes
 
-- API secrets are never sent to the client
-- Access tokens are redacted in responses
-- HTTPS recommended for production
-- Session cookies are httpOnly and secure in production
-- CORS is configured to allow only specific origins
+- Credentials are encrypted at rest on every save/update path and never returned or logged.
+- JWTs travel in the `Authorization` header. `?token=` is accepted only for SSE, and access logs redact token query values.
+- There are no built-in fallback secrets in production.
+- CORS allows only configured origins.
+- After deploying the November 2026 credential fix, run `node scripts/reencrypt-account-credentials.cjs` (after `pnpm build`) to find accounts with plaintext keys, then `--apply`.
 
 ## Support
 
-For issues or questions, check the [root README](../README.md), [Architecture guide](../docs/ARCHITECTURE.md), or [Contributing guidelines](../CONTRIBUTING.md).
-
-
-
-
-
-
-
-
-
-
-
+See the [root README](../README.md), the [agent handbook](../AGENTS.md) and the [Architecture guide](../docs/ARCHITECTURE.md).

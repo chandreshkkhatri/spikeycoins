@@ -9,6 +9,16 @@ Spikey Coins aims to be the ultimate, high-performance unified trading terminal 
 
 ---
 
+## 📍 Status (November 2026)
+
+*   **Phase 1 (Foundation):** complete.
+*   **Phase 3 (Analytics):** partly delivered: automated journaling, the stats dashboard and the Trading Gym methodology trainer are live.
+*   **Terminal hardening (Nov 2026):** 52 of 57 findings from the [Terminal audit](TERMINAL_AUDIT.md) are fixed. That includes order-entry safety, account-scoped data, the candle cache, feed resilience, auth/secrets hardening and a credential-encryption fix.
+*   **Platform upgrades (Nov 2026):** Node 24, Express 5, Mongoose 9, Next 16.4 / React 19.3, Tailwind 4, TypeScript 6.
+*   **Next up:** encryption-at-rest migration (BG-043), Upstox on the Terminal (BG-040), then Phase 2 automation (trailing stops BG-002, TradingView webhooks BG-003).
+
+---
+
 ## 🚀 Phase Timeline
 
 ```mermaid

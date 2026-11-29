@@ -2,14 +2,14 @@
 
 ## 1. Install Dependencies
 
+Requires Node.js 24 LTS (`nvm use` reads the repo-root `.nvmrc`) and pnpm.
+
 ```bash
-cd /home/chandresh/code/spikey-coins/web-server
-npm install
+cd web-server
+pnpm install
 ```
 
 ## 2. Configure Environment
-
-Create a `.env` file in the web-server directory:
 
 ```bash
 cp .env.example .env
@@ -21,14 +21,20 @@ Edit `.env` and set at minimum:
 PORT=8000
 NODE_ENV=development
 MONGODB_URI=mongodb://localhost:27017/spikey-coins
-ALLOWED_ORIGINS=http://localhost:8000,http://localhost:5173
-SESSION_SECRET=your-random-secret-key
+ALLOWED_ORIGINS=http://localhost:3020
 BASE_URL=http://localhost:8000
+FRONTEND_URL=http://localhost:3020
+# Long random values, e.g. `openssl rand -hex 32`.
+# Required in production: the server refuses to start without them.
+JWT_SECRET=
+SESSION_SECRET=
+# Encrypts broker credentials at rest
+ENCRYPTION_KEY=
 ```
 
-## 3. Ensure MongoDB is Running
+In development, a missing `JWT_SECRET`/`SESSION_SECRET` falls back to an insecure default with a warning.
 
-Make sure MongoDB is running on your system:
+## 3. Ensure MongoDB is Running
 
 ```bash
 # Ubuntu/Debian
@@ -44,10 +50,10 @@ docker run -d -p 27017:27017 --name mongodb mongo:latest
 ## 4. Start the Development Server
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
-The server should start on `http://localhost:8000`
+The server starts on `http://localhost:8000`.
 
 ## 5. Test the API
 
@@ -57,125 +63,99 @@ The server should start on `http://localhost:8000`
 curl http://localhost:8000/health
 ```
 
-Expected response:
-
 ```json
-{
-  "status": "ok",
-  "timestamp": "2025-01-01T00:00:00.000Z",
-  "uptime": 123.456
-}
+{ "status": "ok", "timestamp": "2026-11-29T00:00:00.000Z", "uptime": 123.456 }
 ```
 
-### Get Accounts (empty initially)
+### Log In
+
+Registration is invite-only (`POST /api/auth/register` with `inviteCode`). With an existing user:
 
 ```bash
-curl "http://localhost:8000/api/accounts?userId=default_user"
+curl -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "password": "…"}'
 ```
 
-Expected response:
+The response contains `accessToken` (valid 30 minutes) and `refreshToken`. Send the access token as a Bearer header:
 
-```json
-{
-  "success": true,
-  "accounts": []
-}
+```bash
+TOKEN=…   # accessToken from the login response
+curl http://localhost:8000/api/accounts -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Create an Account
 
 ```bash
 curl -X POST http://localhost:8000/api/accounts \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "userId": "default_user",
-    "accountType": "kite",
-    "accountName": "My Kite Account",
+    "accountType": "binance",
+    "accountName": "My Binance",
     "apiKey": "your_api_key",
     "apiSecret": "your_api_secret"
   }'
 ```
 
+`accountType` is `binance` or `upstox`. Credentials are encrypted before they are stored.
+
 ## 6. Common Issues
 
 ### MongoDB Connection Error
 
-If you see `Failed to connect to MongoDB`, ensure:
+If you see `Failed to connect to MongoDB`, check that:
 
 - MongoDB is running
-- Connection string in `.env` is correct
-- MongoDB is accessible on the specified port
+- The connection string in `.env` is correct
+- MongoDB is reachable on the configured port
 
 ### Port Already in Use
 
-If port 8000 is busy:
-
-- Change `PORT` in `.env` to another port (e.g., 3002)
-- Or kill the process using the port:
-  ```bash
-  # Find process
-  lsof -i :8000
-  # Kill it
-  kill -9 <PID>
-  ```
+- Change `PORT` in `.env`, or find and stop the process: `lsof -i :8000`, then `kill <PID>`
 
 ### CORS Errors
 
-If you get CORS errors from the frontend:
+- Add the frontend URL to `ALLOWED_ORIGINS` in `.env`, and restart the server
 
-- Ensure the frontend URL is in `ALLOWED_ORIGINS` in `.env`
-- Restart the Express server after changing `.env`
+### 401 on Every Request
+
+- Send `Authorization: Bearer <accessToken>`. A `?token=` query parameter is only accepted on Server-Sent Events requests.
 
 ## 7. Development Workflow
 
-1. Make changes to files in `src/`
-2. Server automatically reloads (ts-node-dev)
-3. Check terminal for errors
-4. Test API endpoints
-5. Repeat
+1. Edit files in `src/`; `pnpm dev` reloads automatically (ts-node-dev)
+2. Add or update a Vitest test next to the code you change (`*.test.ts`)
+3. Run the checks below before committing
 
 ## 8. Project Structure Overview
 
 ```
 web-server/
+├── scripts/               # Operational scripts (dry run by default)
 ├── src/
-│   ├── server.ts          # Main entry point
-│   ├── lib/               # Services and utilities
-│   ├── models/            # MongoDB models
+│   ├── server.ts          # Express app
+│   ├── lib/               # Services, middlewares, utilities
+│   ├── models/            # Mongoose models
 │   └── routes/            # API endpoints
+├── eslint.config.mjs
 ├── package.json
 ├── tsconfig.json
-├── .env                   # Your local config (not in git)
-└── README.md
+└── .env                   # Local config (not in git)
 ```
 
 ## 9. Next Steps
 
-- Configure your trading accounts via the API
-- Test authentication flows for Kite/Upstox
-- See the [Architecture guide](../docs/ARCHITECTURE.md) to understand the system design
-- Check the [Contributing guidelines](../CONTRIBUTING.md) for development workflow
+- See the [Backend README](README.md) for the endpoint list
+- See the [Architecture guide](../docs/ARCHITECTURE.md) and the [agent handbook](../AGENTS.md) for design and conventions
 
 ## 10. Useful Commands
 
 ```bash
-# Type check without running
-npm run type-check
-
-# Build for production
-npm run build
-
-# Run production build
-npm start
-
-# Debug mode
-npm run start:debug
-
-# Lint code
-npm run lint
-npm run lint:fix
+pnpm type-check     # Type check without emitting
+pnpm test           # Run tests
+pnpm lint           # Lint (lint:fix to auto-fix)
+pnpm build          # Build for production
+pnpm start          # Run the production build
+pnpm start:debug    # Run with the Node inspector
 ```
-
-## Support
-
-Check the main README.md for detailed API documentation and troubleshooting tips.
