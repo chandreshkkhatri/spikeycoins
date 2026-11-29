@@ -32,7 +32,7 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-002** ✔ | **A `/trading/summary` cache hit returns `{}`.** The server caches a *Promise* and passes it straight to `res.json`. Any refresh within 10s, or a second tab, shows "No open positions" and default tick/step sizes. | `web-server/src/routes/trading.ts:52-58` | ✅ |
 | **TA-003** ✔ | **Account switch can show and act on the previous account's positions.** `refreshAll` returns early while a fetch is in flight or within 1s of the last one, and responses aren't checked against the current account. Close / Close All then send account B with account A's symbol and qty. The stale data is also saved under B's localStorage key. | `trading-data-context.tsx:797-798`, `:698-715` | ✅ |
 | **TA-004** ✔ | **The futures order book is a random mock presented as live.** The USD-M `@depth20` stream sends `b`/`a`, but the code checks `bids`/`asks`. The "(mock)" label is hidden while the socket is open, and clicking a row fills a made-up price. | `MarketDepth.tsx:258` | ✅ |
-| **TA-005** ✔ | **Charts freeze or go blank once any per-chart timeframe override is saved.** The init effect and the timeframe-reload effect share `runIdRef`. Reload bumps it synchronously, so init always bails, `loadedSymbolRef` is never set, and live updates stay off. On symbol switch, reload calls `setData` on charts that were already removed. | `MultiTimeframeChart.tsx:1161`, `:1281`, `:1399` | 🟥 |
+| **TA-005** ✔ | **Charts freeze or go blank once any per-chart timeframe override is saved.** The init effect and the timeframe-reload effect share `runIdRef`. Reload bumps it synchronously, so init always bails, `loadedSymbolRef` is never set, and live updates stay off. On symbol switch, reload calls `setData` on charts that were already removed. | `MultiTimeframeChart.tsx:1161`, `:1281`, `:1399` | ✅ |
 
 ## 2. High — stop-loss safety net
 
@@ -52,10 +52,10 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 
 | ID | Finding | Location | Status |
 |---|---|---|---|
-| **TA-020** ✔ | **Removing a symbol is never saved.** The POST body has no `symbol`, so the server returns 400, and `res.ok` is never checked. The unit test asserts the broken body. | `useWatchlist.ts:653-657`, `watchlist.ts:242-250`, `useWatchlist.test.tsx:135-174` | 🟥 |
+| **TA-020** ✔ | **Removing a symbol is never saved.** The POST body has no `symbol`, so the server returns 400, and `res.ok` is never checked. The unit test asserts the broken body. | `useWatchlist.ts:653-657`, `watchlist.ts:242-250`, `useWatchlist.test.tsx:135-174` | ✅ |
 | **TA-021** | **The selected watchlist id is not reset on account switch.** Binance→Upstox keeps `"system-binance-futures"`, so every add returns 500. Between two Binance accounts, account A's custom list loads under B, because the server checks only `userId`. | `useWatchlist.ts:197-262`, `watchlist.ts:105,134` | 🟥 |
 | **TA-022** | **Symbols added during the session get a no-op price callback,** so their price stays at 0. | `useWatchlist.ts:598`, `binance-websocket.ts:299-304` | 🟥 |
-| **TA-023** | **Two `TradingWindow` instances are always mounted** (desktop and mobile, hidden only with CSS). This doubles polling, sockets, chart fetches and history requests. | `Watchlist.tsx:415-479` | 🟥 |
+| **TA-023** | **Two `TradingWindow` instances are always mounted** (desktop and mobile, hidden only with CSS). This doubles polling, sockets, chart fetches and history requests. | `Watchlist.tsx:415-479` | ✅ |
 | **TA-024** | **Every watchlist load replaces the whole terminal with a skeleton.** This unmounts TradingWindow, loses form and chart state, and on mobile shows a blank screen. | `Watchlist.tsx:67-124`, `useWatchlist.ts:194` | 🟥 |
 | **TA-025** | **The panel is not refreshed after close, cancel or SL/TP changes.** The throttle and three cache layers (5s client, 2–5s promise, 10s server) serve stale data marked as fresh until the 60s poll. | `TradingPanelTabs.tsx:383,584,754,789` | ✅ |
 | **TA-026** | **Watchlist fetches run twice on mount and have no stale-response guard.** A late response for account A can overwrite B. | `useWatchlist.ts:197-400` | 🟥 |
@@ -83,7 +83,7 @@ Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and every
 | **TA-046** | **Every candle close re-fetches every chart** and snaps them all back to the present. | `MultiTimeframeChart.tsx:1126-1145` | 🟥 |
 | **TA-047** | **A late `loadMoreHistory` response can be applied to a chart after its timeframe changed.** The symbol guard compares two values from the same closure, so it never fails. | `MultiTimeframeChart.tsx:999-1059` | 🟥 |
 | **TA-048** | **With the 2000-candle cap, a history page is discarded right after it's fetched,** and the view jumps. | `MultiTimeframeChart.tsx:1040-1059` | 🟥 |
-| **TA-049** | **The loading spinner gets stuck** when the user presses Refresh or changes a timeframe during the initial load. | `MultiTimeframeChart.tsx:501,1265` | 🟥 |
+| **TA-049** | **The loading spinner gets stuck** when the user presses Refresh or changes a timeframe during the initial load. | `MultiTimeframeChart.tsx:501,1265` | ✅ |
 | **TA-050** | **The Binance ticker gives up after 5 tries (~15s).** If the first connect fails, callbacks are never registered. No stale-feed indicator exists anywhere. | `binance-websocket.ts:31,252-263`, `useWatchlist.ts:330-357` | 🟥 |
 | **TA-051** | **Chart fetches bypass the `api` client's token refresh.** They use raw `fetch` with the localStorage token. | `MultiTimeframeChart.tsx:842,947` | 🟥 |
 | **TA-052** | **The backend candle cache has no testnet key and no row limit** for queries starting at 0. | `historical-data.ts` | 🟥 |
@@ -106,10 +106,10 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 
 | ID | Finding | Location | Status |
 |---|---|---|---|
-| **TA-070** ✔ | **`GET /api/search/symbols` has no auth and no rate limit.** Every call downloads Binance **spot** `exchangeInfo` (weight 20, several MB) without caching. Anonymous traffic can get the server IP banned by Binance, which would also block trading. The terminal trades futures but is offered spot-only pairs. | `search.ts:93-110` | 🟥 |
+| **TA-070** ✔ | **`GET /api/search/symbols` has no auth and no rate limit.** Every call downloads Binance **spot** `exchangeInfo` (weight 20, several MB) without caching. Anonymous traffic can get the server IP banned by Binance, which would also block trading. The terminal trades futures but is offered spot-only pairs. | `search.ts:93-110` | ✅ |
 | **TA-071** | **Access tokens can end up in logs.** `requireAuth` accepts `?token=` on every route, and `morgan("combined")` writes full URLs to the production logs. | `auth-middleware.ts:112`, `server.ts:113` | 🟥 |
 | **TA-072** | **JWT handling.** `JWT_SECRET` has a hard-coded fallback, and signatures are compared with `!==` instead of a constant-time comparison. | `auth-middleware.ts:9` | 🟥 |
-| **TA-073** | **Default-watchlist lookups don't filter by `userId`.** The shared demo account id makes this return 403 for other users. | `watchlist.ts:108,209,296` | 🟥 |
+| **TA-073** | **Default-watchlist lookups don't filter by `userId`.** The shared demo account id makes this return 403 for other users. | `watchlist.ts:108,209,296` | ✅ |
 | **TA-074** | **Watchlist routes don't validate input** (`name`, `marketType`, `symbols[]`). A non-ObjectId id gives 500 instead of 400. | `watchlist.ts` | 🟥 |
 | ok | `/orders`, `/trading/summary` and `/watchlist` all enforce auth and ownership. The server caches are keyed per account, so no data leaks between users. No XSS was found: symbols are rendered through JSX. | | — |
 
@@ -143,6 +143,12 @@ Recommendation: hide Upstox on the terminal until it's addressed as its own proj
 | 2026-11-29 | TA-031, TA-033 (partial) | Cancel failures now raise an alert, and the list is force-refreshed whether the cancel succeeded or failed. Close All force-refreshes even when it fails part-way. **Still open:** cancel confirmation and a pending state; Close All continuing past failures and reporting which positions closed. | — |
 | 2026-11-29 | TA-004, TA-040 | New pure `parseDepthMessage()` accepts both the futures (`b`/`a`) and spot (`bids`/`asks`) shapes. The book and the connected flag are tagged with their stream, so the previous symbol's book is never shown. The placeholder book is labelled ("(mock)" or "(waiting for data)") and its rows are no longer clickable. | `MarketDepth.test.tsx` |
 | 2026-11-29 | TA-082 (partial) | The TradingDataContext value and `existingPosition` are memoised. | — |
+
+| 2026-11-29 | TA-070 | `/api/search/*` now requires auth. Binance search uses the shared, cached and rate-limit-scheduled futures `exchangeInfo` (USD-M, `TRADING` contracts only) instead of downloading spot `exchangeInfo` on every request. `market=spot` is still available explicitly and is cached for 1h. Upstream failures return 502 instead of an empty success. The modal uses the authenticated `api` client and ignores out-of-order responses (TA-018 side fix). **Not done:** per-user rate limiting. The caches remove the upstream amplification, but not the request volume. | `search.test.ts` |
+| 2026-11-29 | TA-020 | `removeSymbol` calls `DELETE /api/watchlist/symbols?symbol=…`, checks `res.ok`, and rolls back the list, data and selection on failure. The WS unsubscribe happens only after success. The test that asserted the broken POST body was replaced. | `useWatchlist.test.tsx` ×2 |
+| 2026-11-29 | TA-073 | The three default-watchlist `findOne` lookups now include `userId`. No unique index conflicts: the model has only non-unique `{userId, accountId[, isDefault]}` indexes. | — |
+| 2026-11-29 | TA-023 | New `useMediaQuery` hook (`useSyncExternalStore`, returns `null` until the viewport is known). `Watchlist` mounts exactly one `TradingWindow`, in the visible layout. **Behaviour change:** crossing the `md` breakpoint (e.g. rotating a tablet) remounts the TradingWindow and resets its form. | `Watchlist.test.tsx` ×3 |
+| 2026-11-29 | TA-005, TA-049, TA-053 (double build) | `runIdRef` is now owned only by the chart-lifecycle init effect. Data loads into an existing chart (init, expand, per-chart timeframe reload, Refresh) use per-chart load tokens plus `disposed` checks. The reload effect fires only for slots whose timeframe actually changed, and a removed override reverts to that slot's default. Init reads the latest timeframes from a ref. The expand effect waits until init has built the charts, so each chart is built once on mount instead of twice. | `MultiTimeframeChart.test.tsx` ×3 (live updates with a saved override, rebuild on symbol switch, single build) |
 
 Every regression test above was mutation-checked: it fails when its fix is reverted.
 
