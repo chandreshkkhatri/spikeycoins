@@ -74,6 +74,68 @@ const USER_MAX_LEVERAGE_STORAGE_KEY = "spikeyCoins_userMaxLeverage";
 const USE_SL_TP_SLIDER_STORAGE_KEY = "spikeyCoins_useSlTpSlider";
 const SYMBOL_LEVERAGES_STORAGE_KEY = "spikeyCoins_symbolLeverages";
 
+/** Body for re-placing a failed SL/TP leg via POST /orders/place. */
+interface RetryOrderInput {
+  accountId: string;
+  symbol: string;
+  side: "BUY" | "SELL";
+  type: "STOP_MARKET" | "TAKE_PROFIT_MARKET";
+  stopPrice: number;
+  quantity: number | undefined;
+  reduceOnly: true | undefined;
+  closePosition: true | undefined;
+}
+
+/** Best human-readable message from an axios-style rejection (server detail first). */
+function getApiErrorMessage(reason: unknown): string {
+  const err = reason as {
+    response?: { data?: { details?: string; error?: string } };
+    message?: string;
+  } | null;
+  return (
+    err?.response?.data?.details ||
+    err?.response?.data?.error ||
+    err?.message ||
+    "Unknown error"
+  );
+}
+
+/**
+ * Returns an error message if the stop loss / take profit are missing, invalid, or on the
+ * wrong side of the entry price for the order side; null when they are valid.
+ * BUY: SL < entry < TP. SELL: TP < entry < SL. Take profit is optional.
+ */
+export function validateSlTpSides(params: {
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  entryLabel: string;
+  stopLoss: string;
+  takeProfit: string;
+}): string | null {
+  const { side, entryPrice, entryLabel, stopLoss, takeProfit } = params;
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    return "Live price unavailable, so the stop loss can't be validated. Try again in a moment.";
+  }
+  const isBuy = side === "BUY";
+  const sl = parseFloat(stopLoss);
+  if (!Number.isFinite(sl) || sl <= 0) {
+    return "Stop Loss is mandatory for risk management";
+  }
+  if (isBuy ? sl >= entryPrice : sl <= entryPrice) {
+    return `Stop Loss ${sl} must be ${isBuy ? "below" : "above"} the ${entryLabel} price ${entryPrice} for a ${side} order`;
+  }
+  if (takeProfit.trim() !== "") {
+    const tp = parseFloat(takeProfit);
+    if (!Number.isFinite(tp) || tp <= 0) {
+      return "Please enter a valid Take Profit price, or leave it empty";
+    }
+    if (isBuy ? tp <= entryPrice : tp >= entryPrice) {
+      return `Take Profit ${tp} must be ${isBuy ? "above" : "below"} the ${entryLabel} price ${entryPrice} for a ${side} order`;
+    }
+  }
+  return null;
+}
+
 export function useTradingWindow({
   symbol,
   currentPrice,
@@ -244,6 +306,18 @@ export function useTradingWindow({
       setMinQty(contextSymbolInfo.minQty || 0);
       setMinNotional(contextSymbolInfo.minNotional || 0);
       setExchangeMaxLeverage(Number.isFinite(contextSymbolInfo.maxLeverage) ? contextSymbolInfo.maxLeverage : 1);
+      // The one-shot leverage sync can run before the symbol's real max leverage is known
+      // (it starts from a default/cached value). Clamp whenever the exchange max drops below
+      // the selected leverage so we never submit more than the symbol allows (TA-016).
+      const exchangeMax = contextSymbolInfo.maxLeverage;
+      if (Number.isFinite(exchangeMax) && exchangeMax > 0) {
+        setOrderForm((prev) => {
+          const current = parseFloat(prev.leverage);
+          return Number.isFinite(current) && current > exchangeMax
+            ? { ...prev, leverage: String(exchangeMax) }
+            : prev;
+        });
+      }
     }
 
     // Sync last refresh time
@@ -262,6 +336,16 @@ export function useTradingWindow({
     setHasUserEditedSL(false);
     setHasUserEditedTP(false);
     setSlAutoCalcWarning(null);
+    // Quantity is in base-asset units and SL/TP are absolute prices: none of them carry
+    // meaning across symbols (1.5 ETH must not become 1.5 BTC — TA-001). Clear them and let
+    // the position-size / SL-TP effects re-derive values for the new symbol.
+    setOrderForm((prev) => ({
+      ...prev,
+      quantity: "",
+      stopPrice: "",
+      stopLoss: "",
+      takeProfit: "",
+    }));
     // When user changes symbol or account, reset price to latest LTP for LIMIT orders
     if (orderForm.type === "LIMIT") {
       const decimals = tickSize.includes(".")
@@ -803,6 +887,19 @@ export function useTradingWindow({
       });
       // Reset price-edit flag when leaving LIMIT or re-entering it.
       setHasUserEditedPrice(false);
+    } else if (field === "side") {
+      // SL/TP sit on opposite sides of the price for BUY vs SELL, so values entered for one
+      // side are wrong for the other (TA-010). Clear them and let the auto-fill effects
+      // re-derive them; in manual mode the mandatory-SL check forces re-entry.
+      setOrderForm((prev) =>
+        prev.side === value
+          ? prev
+          : { ...prev, side: value as OrderForm["side"], stopLoss: "", takeProfit: "" }
+      );
+      if (value !== orderForm.side) {
+        setHasUserEditedSL(false);
+        setHasUserEditedTP(false);
+      }
     } else {
       setOrderForm((prev) => ({ ...prev, [field]: value }));
     }
@@ -1110,8 +1207,8 @@ export function useTradingWindow({
 
   };
 
-  // Recalculate quantity whenever position size percentage changes, OR on the first render
-  // with a valid price (ensures the 1% default is applied on mount).
+  // Recalculate quantity when the sizing inputs change (size %, symbol, leverage, or the real
+  // balance becoming available), including on mount once a valid price exists.
   useEffect(() => {
     if (!canSize || positionSizePercentage <= 0) return;
     // Only recalculate if the percentage has actually changed since last time we applied it
@@ -1200,6 +1297,22 @@ export function useTradingWindow({
     }
     if (orderForm.takeProfit && (!Number.isFinite(Number(orderForm.takeProfit)) || Number(orderForm.takeProfit) <= 0)) {
       setError("Please enter a valid take profit price");
+      return;
+    }
+
+    // SL/TP must sit on the correct side of the entry price. The entry order is placed
+    // before the backend validates SL/TP, so a wrong-side SL would leave the new position
+    // unprotected (TA-010).
+    const sideError = validateSlTpSides({
+      side: orderForm.side,
+      entryPrice:
+        orderForm.type === "LIMIT" ? parseFloat(orderForm.price) : currentPrice,
+      entryLabel: orderForm.type === "LIMIT" ? "limit" : "current",
+      stopLoss: orderForm.stopLoss,
+      takeProfit: orderForm.takeProfit,
+    });
+    if (sideError) {
+      setError(sideError);
       return;
     }
 
@@ -1292,9 +1405,10 @@ export function useTradingWindow({
 
       onOrderPlaced();
       setOrderRefreshTrigger((prev) => prev + 1); // Trigger refresh of positions/orders tabs
-      // Refresh open orders and position data to update chart lines
+      // Refresh open orders and position data to update chart lines. Forced: bypass the
+      // throttle and caches so the new order/position shows up (TA-025).
       setTimeout(() => {
-        contextRefreshAll();
+        contextRefreshAll({ force: true });
       }, 1000);
 
       if (response.data.warnings && response.data.warnings.length > 0) {
@@ -1375,7 +1489,7 @@ export function useTradingWindow({
     setError(null);
     setSuccess(null);
 
-    const inputsToRetry: any[] = [];
+    const inputsToRetry: RetryOrderInput[] = [];
     const {
       symbol: rSymbol,
       quantity,
@@ -1437,7 +1551,7 @@ export function useTradingWindow({
         } else {
           const msg =
             res.status === "rejected"
-              ? res.reason.message
+              ? getApiErrorMessage(res.reason)
               : res.value.data.error || "Unknown error";
           failures.push(`${typeLabel}: ${msg}`);
         }
@@ -1772,7 +1886,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
               size="sm"
               className="h-7 text-xs"
               onClick={() => {
-                contextRefreshAll();
+                contextRefreshAll({ force: true });
                 syncPriceToCurrent();
               }}
               disabled={!selectedAccount || isRefreshingDetails}

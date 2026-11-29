@@ -267,7 +267,24 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
       collapsedChartsRef.current = collapsedCharts;
     }, [collapsedCharts]);
 
+    // Invalidation token for the chart *lifecycle* (create/destroy) owned by the init effect
+    // below. Nothing else may bump it: the per-chart timeframe reload used to, which cancelled
+    // every init run once any per-chart timeframe was saved, freezing or blanking the charts
+    // (TA-005). Data loads into an existing chart use per-chart load tokens instead.
     const runIdRef = useRef(0);
+    // Per-chart load tokens: the newest loader for a chart slot (init, expand, timeframe
+    // reload, refresh) wins; older in-flight results for that slot are dropped.
+    const chartLoadTokensRef = useRef<Record<number, number>>({});
+    const beginChartLoad = (index: number) => {
+      const token = (chartLoadTokensRef.current[index] ?? 0) + 1;
+      chartLoadTokensRef.current[index] = token;
+      return token;
+    };
+    // Latest per-chart timeframes, readable from async loaders without re-running effects
+    const chartTimeframesRef = useRef(chartTimeframes);
+    useEffect(() => {
+      chartTimeframesRef.current = chartTimeframes;
+    }, [chartTimeframes]);
 
     // Countdown timers for each chart's current candle
     const [countdowns, setCountdowns] = useState<{ [key: string]: string }>({});
@@ -498,9 +515,6 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
       setRefreshingCharts(true);
       setError(null);
 
-      const thisRun = runIdRef.current + 1;
-      runIdRef.current = thisRun;
-
       try {
         // Clear the promise cache to force fresh fetches
         CHART_PROMISE_CACHE.clear();
@@ -508,12 +522,17 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
         await Promise.all(
           selectedTimeframes.map(async (timeframe, index) => {
             const chartRef = chartRefs.current[index];
-            if (!chartRef?.series) return;
+            if (!chartRef?.series || chartRef.disposed) return;
 
-            const actualTimeframe = chartTimeframes[index] || timeframe.interval;
+            const token = beginChartLoad(index);
+            const isCurrent = () =>
+              chartLoadTokensRef.current[index] === token &&
+              !chartRef.disposed &&
+              chartRefs.current[index] === chartRef;
+            const actualTimeframe = chartTimeframesRef.current[index] || timeframe.interval;
             try {
               const data = await fetchChartData(actualTimeframe);
-              if (runIdRef.current !== thisRun) return;
+              if (!isCurrent()) return;
               // Check if chart keys exist and chart is not disposed
               if (data.length > 0 && chartRef.series && !chartRef.disposed && typeof chartRef.series.setData === "function") {
                 chartRef.series.setData(data);
@@ -526,16 +545,14 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
                 chartRef.isLoadingHistory = false;
               }
             } catch (err) {
-              if (runIdRef.current !== thisRun) return;
+              if (!isCurrent()) return;
               const msg = err instanceof Error ? err.message : "Failed to refresh";
               setError(msg);
             }
           })
         );
       } finally {
-        if (runIdRef.current === thisRun) {
-          setRefreshingCharts(false);
-        }
+        setRefreshingCharts(false);
       }
     };
 
@@ -1216,7 +1233,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
                 container,
                 index
               );
-              chartRefs.current[index] = {
+              const chartRef: (typeof chartRefs.current)[number] = {
                 chart,
                 series,
                 secondarySeries,
@@ -1228,14 +1245,21 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
                 hasMoreHistory: true,
                 visibleRangeHandler: undefined,
               };
+              chartRefs.current[index] = chartRef;
 
-              // Use individual chart timeframe if set, otherwise use default
+              // Use individual chart timeframe if set, otherwise use default. Read the
+              // latest value: it may have changed since this effect run started.
               const actualTimeframe =
-                chartTimeframes[index] || timeframe.interval;
+                chartTimeframesRef.current[index] || timeframe.interval;
+              const token = beginChartLoad(index);
               const data = await fetchChartData(actualTimeframe);
 
               // Bail out if a new run has started (unmounted or symbol changed)
               if (runIdRef.current !== thisRun) return null;
+              // A newer load for this chart (e.g. its timeframe was changed meanwhile) wins
+              if (chartLoadTokensRef.current[index] !== token || chartRef.disposed) {
+                return { chart, series, secondarySeries };
+              }
 
               if (
                 data.length > 0 &&
@@ -1326,6 +1350,11 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
 
     // Effect to handle individual chart expand - recreate chart when a collapsed chart is expanded
     useEffect(() => {
+      // Until the init effect has built the charts for this symbol, it owns chart creation.
+      // Creating charts here too (at 100ms, before init's 500ms start) built every chart
+      // twice on mount and raced init's teardown.
+      if (loadedSymbolRef.current !== displaySymbol) return;
+
       const initializeExpandedChart = async (index: number, timeframe: typeof selectedTimeframes[0]) => {
         // Wait a bit for the container to be rendered
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1350,7 +1379,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
             container,
             index
           );
-          chartRefs.current[index] = {
+          const chartRef: (typeof chartRefs.current)[number] = {
             chart,
             series,
             secondarySeries,
@@ -1362,9 +1391,12 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
             hasMoreHistory: true,
             visibleRangeHandler: undefined,
           };
+          chartRefs.current[index] = chartRef;
 
-          const actualTimeframe = chartTimeframes[index] || timeframe.interval;
+          const actualTimeframe = chartTimeframesRef.current[index] || timeframe.interval;
+          const token = beginChartLoad(index);
           const data = await fetchChartData(actualTimeframe);
+          if (chartLoadTokensRef.current[index] !== token || chartRef.disposed) return;
 
           if (data.length > 0 && series && typeof series.setData === "function") {
             series.setData(data);
@@ -1389,70 +1421,80 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
           }
         }
       });
-    }, [collapsedCharts, selectedTimeframes, chartTimeframes, createSingleChart, fetchChartData]);
+    }, [collapsedCharts, selectedTimeframes, displaySymbol, createSingleChart, fetchChartData]);
 
-    // Effect to reload data when individual chart timeframes change
+    // Effect to reload data when individual chart timeframes change. Only slots whose timeframe
+    // actually changed are reloaded; symbol changes are handled by the init effect (this effect
+    // also re-runs then, because fetchChartData changes, and must be a no-op).
+    const prevChartTimeframesRef = useRef(chartTimeframes);
     useEffect(() => {
-      if (Object.keys(chartTimeframes).length === 0) return;
+      const prev = prevChartTimeframesRef.current;
+      prevChartTimeframesRef.current = chartTimeframes;
+      const changed = Array.from(
+        new Set([...Object.keys(prev), ...Object.keys(chartTimeframes)])
+      )
+        .map(Number)
+        .filter((index) => prev[index] !== chartTimeframes[index]);
+      if (changed.length === 0) return;
 
-      const reloadChartData = async () => {
-        const thisRun = runIdRef.current + 1;
-        runIdRef.current = thisRun;
-        setError(null); // Clear any previous errors
+      setError(null); // Clear any previous errors
 
-        for (const [indexStr, timeframe] of Object.entries(chartTimeframes)) {
-          const index = parseInt(indexStr);
-          const chartRef = chartRefs.current[index];
+      changed.forEach(async (index) => {
+        const chartRef = chartRefs.current[index];
+        // Not built yet: the init/expand loader will read the latest timeframe itself
+        if (!chartRef || chartRef.disposed || !chartRef.series || !chartRef.chart) return;
 
-          if (chartRef && chartRef.series && chartRef.chart) {
-            try {
-              // Reset historical data tracking for this chart
-              chartRef.oldestTimestamp = undefined;
-              chartRef.hasMoreHistory = true;
-              chartRef.isLoadingHistory = false;
+        // A removed override means "back to this slot's default timeframe"
+        const timeframe = chartTimeframes[index] || selectedTimeframes[index]?.interval;
+        if (!timeframe) return;
 
-              // Unsubscribe old handler if exists
-              if (chartRef.visibleRangeHandler) {
-                chartRef.chart.timeScale().unsubscribeVisibleLogicalRangeChange(chartRef.visibleRangeHandler);
-              }
+        const token = beginChartLoad(index);
+        const isCurrent = () =>
+          chartLoadTokensRef.current[index] === token &&
+          !chartRef.disposed &&
+          chartRefs.current[index] === chartRef;
 
-              // Try to load from IndexedDB cache first for instant render
-              const cacheKey = `${displaySymbol}-${accountId || ''}-${accountType || ''}-${marketType || ''}-${timeframe}`;
-              const cachedData = await chartCache.get<CandlestickData[]>(cacheKey);
-              
-              if (cachedData && cachedData.length > 0 && chartRef.series) {
-                 chartRef.series.setData(cachedData);
-                 if (runIdRef.current === thisRun) {
-                     chartRef.oldestTimestamp = (cachedData[0].time as number) * 1000;
-                 }
-              }
+        try {
+          // Reset historical data tracking for this chart
+          chartRef.oldestTimestamp = undefined;
+          chartRef.hasMoreHistory = true;
+          chartRef.isLoadingHistory = false;
 
-              const data = await fetchChartData(timeframe);
-              if (runIdRef.current !== thisRun) return;
-              if (
-                data.length > 0 &&
-                typeof chartRef.series.setData === "function"
-              ) {
-                chartRef.series.setData(data);
-
-                // Set up new scroll handler with new timeframe
-                chartRef.oldestTimestamp = (data[0].time as number) * 1000;
-                const handler = setupHistoricalScrollHandler(chartRef.chart, chartRef.series, index, timeframe);
-                chartRef.visibleRangeHandler = handler;
-              }
-            } catch (error) {
-              const errorMessage =
-                error instanceof Error
-                  ? error.message
-                  : "Failed to load chart data";
-              setError(errorMessage);
-            }
+          // Unsubscribe old handler if exists
+          if (chartRef.visibleRangeHandler) {
+            chartRef.chart.timeScale().unsubscribeVisibleLogicalRangeChange(chartRef.visibleRangeHandler);
+            chartRef.visibleRangeHandler = undefined;
           }
-        }
-      };
 
-      reloadChartData();
-    }, [chartTimeframes, fetchChartData, setupHistoricalScrollHandler]);
+          // Try to load from IndexedDB cache first for instant render
+          const cacheKey = `${displaySymbol}-${accountId || ''}-${accountType || ''}-${marketType || ''}-${timeframe}`;
+          const cachedData = await chartCache.get<CandlestickData[]>(cacheKey);
+          if (!isCurrent()) return;
+          if (cachedData && cachedData.length > 0) {
+            chartRef.series.setData(cachedData);
+            chartRef.oldestTimestamp = (cachedData[0].time as number) * 1000;
+          }
+
+          const data = await fetchChartData(timeframe);
+          if (!isCurrent()) return;
+          if (data.length > 0 && typeof chartRef.series.setData === "function") {
+            chartRef.series.setData(data);
+
+            // Set up new scroll handler with new timeframe
+            chartRef.oldestTimestamp = (data[0].time as number) * 1000;
+            const handler = setupHistoricalScrollHandler(chartRef.chart, chartRef.series, index, timeframe);
+            chartRef.visibleRangeHandler = handler;
+          }
+        } catch (error) {
+          if (!isCurrent()) return;
+          const errorMessage =
+            error instanceof Error
+              ? error.message
+              : "Failed to load chart data";
+          setError(errorMessage);
+        }
+      });
+    }, [chartTimeframes, selectedTimeframes, displaySymbol, accountId, accountType, marketType, fetchChartData, setupHistoricalScrollHandler]);
 
     // Effect to handle auto-scale and log-scale changes
     useEffect(() => {

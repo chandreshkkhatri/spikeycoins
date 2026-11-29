@@ -25,17 +25,18 @@ interface Summary {
   symbolInfo: { verified: boolean; maxLeverage?: number } | null;
 }
 let sequence = 0;
-function invoke(accountId: string): Promise<Summary> {
+const lastHeaders: Record<string, string> = {};
+function invoke(accountId: string, extraQuery: Record<string, string> = {}): Promise<Summary> {
   const layer = (router.stack as Array<{ route?: { path: string; stack: Array<{ handle: RequestHandler }> } }>)
     .find(item => item.route?.path === "/summary")!.route!;
   const handler = layer.stack.at(-1)!.handle;
   return new Promise((resolve, reject) => {
     const response = {
-      set() { return response; },
+      set(values: Record<string, string>) { Object.assign(lastHeaders, values); return response; },
       json(value: Summary) { resolve(value); return response; },
     };
     handler({
-      query: { symbol: "BTCUSDT" },
+      query: { symbol: "BTCUSDT", ...extraQuery },
       account: { _id: accountId, accountType: "binance", metadata: { tradingSegment: "usdm" } },
     } as unknown as AuthenticatedRequest, response as unknown as Response, reject);
   });
@@ -66,5 +67,21 @@ describe("trading summary readiness", () => {
     mocks.exchange.mockResolvedValue({ symbols: [{ symbol: "BTCUSDT", filters: [] }] });
     const result = await invoke("summary-" + ++sequence);
     expect(result.symbolInfo?.verified).toBe(false);
+  });
+
+  // TA-025: a refresh right after a mutation must not be answered from the 10s cache.
+  it("bypasses the cache when fresh=1 and never lets the browser store the response", async () => {
+    mocks.account.mockClear();
+    mocks.account.mockResolvedValue({
+      totalMaintMargin: "10", totalMarginBalance: "1000", availableBalance: "5", totalUnrealizedProfit: "0",
+    });
+    const accountId = "summary-" + ++sequence;
+    await invoke(accountId);
+    for (const key of Object.keys(lastHeaders)) delete lastHeaders[key];
+    await invoke(accountId, { fresh: "1" });
+
+    expect(mocks.account).toHaveBeenCalledTimes(2);
+    expect(lastHeaders["X-Cache"]).toBeUndefined();
+    expect(lastHeaders["Cache-Control"]).toBe("private, no-store");
   });
 });

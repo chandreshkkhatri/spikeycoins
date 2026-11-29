@@ -44,15 +44,19 @@ router.get(
   requireAuth,
   requireAccountAccess,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { symbol } = req.query;
+    const { symbol, fresh } = req.query;
     const account = req.account!;
+    // `fresh=1` is sent by the client right after a mutation (order/close/cancel/SL-TP) so it
+    // sees the new state instead of a snapshot from up to 10s ago (TA-025).
+    const bypassCache = fresh === "1" || fresh === "true";
 
-    // Check in-memory cache first
+    // Check in-memory cache first. It still dedupes rapid requests across tabs, but responses
+    // are never stored by the browser: a browser-cached copy would also defeat `fresh`.
     const cacheKey = `summary-${account._id}-${symbol || ""}`;
-    const cached = getCachedSummary(cacheKey);
+    const cached = bypassCache ? null : getCachedSummary(cacheKey);
     if (cached) {
       res.set({
-        "Cache-Control": "private, max-age=5, stale-while-revalidate=10",
+        "Cache-Control": "private, no-store",
         "X-Cache": "HIT",
       });
       return res.json(await cached);
@@ -241,7 +245,7 @@ router.get(
     try {
       const result = await fetchPromise;
       res.set({
-        "Cache-Control": "private, max-age=5, stale-while-revalidate=10",
+        "Cache-Control": "private, no-store",
       });
       return res.json(result);
     } catch (error: unknown) {

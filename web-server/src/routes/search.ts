@@ -2,9 +2,43 @@ import { Router, Request, Response } from "express";
 import axios from "axios";
 import * as zlib from "zlib";
 import { promisify } from "util";
+import { requireAuth } from "../lib/auth-middleware";
+import { BinanceService } from "../lib/binance-service";
 
 const gunzip = promisify(zlib.gunzip);
 const router: Router = Router();
+
+// Symbol search proxies large upstream payloads (Binance exchangeInfo, multi-MB Upstox
+// instrument files). Requiring auth stops anonymous callers using us to hammer those APIs
+// and get the server IP rate-limited/banned, which would also break trading (TA-070).
+router.use(requireAuth);
+
+interface BinanceSymbolInfo {
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  status: string;
+  contractType?: string;
+}
+
+// Spot exchangeInfo is only used when a caller explicitly asks for market=spot.
+let spotExchangeInfoCache: { symbols: BinanceSymbolInfo[]; timestamp: number } | null = null;
+const SPOT_EXCHANGE_INFO_TTL = 60 * 60 * 1000; // 1 hour
+
+async function getBinanceSymbols(market: "futures" | "spot"): Promise<BinanceSymbolInfo[]> {
+  if (market === "futures") {
+    // Shared, cached and rate-limit-scheduled (see BinanceClientBase)
+    const info = await new BinanceService().getFuturesExchangeInfo();
+    return (info?.symbols || []) as BinanceSymbolInfo[];
+  }
+  if (spotExchangeInfoCache && Date.now() - spotExchangeInfoCache.timestamp < SPOT_EXCHANGE_INFO_TTL) {
+    return spotExchangeInfoCache.symbols;
+  }
+  const response = await axios.get("https://api.binance.com/api/v3/exchangeInfo", { timeout: 15000 });
+  const symbols = (response.data?.symbols || []) as BinanceSymbolInfo[];
+  spotExchangeInfoCache = { symbols, timestamp: Date.now() };
+  return symbols;
+}
 
 // Cache for Upstox instruments (exchange -> instruments array)
 interface UpstoxInstrument {
@@ -92,7 +126,7 @@ async function fetchUpstoxInstruments(
 // GET /api/search/symbols - Search for symbols/instruments
 router.get("/symbols", async (req: Request, res: Response) => {
   try {
-    const { query, vendor, exchange, segment } = req.query;
+    const { query, vendor, exchange, segment, market } = req.query;
 
     if (!query || !vendor) {
       return res
@@ -104,30 +138,32 @@ router.get("/symbols", async (req: Request, res: Response) => {
     let results: any[] = [];
 
     if (vendor === "binance") {
-      // Search Binance symbols
+      // The terminal trades USD-M futures, so search futures contracts by default. Searching
+      // spot exchangeInfo offered spot-only pairs (e.g. ETHBTC) that have no futures feed and
+      // can't be traded from the terminal. `market=spot` is still available explicitly.
+      const binanceMarket = market === "spot" ? "spot" : "futures";
       try {
-        const response = await axios.get(
-          "https://api.binance.com/api/v3/exchangeInfo",
-        );
-        const symbols = response.data.symbols || [];
+        const symbols = await getBinanceSymbols(binanceMarket);
 
         results = symbols
+          .filter((s) => s.status === "TRADING")
           .filter(
-            (s: any) =>
+            (s) =>
               s.symbol.toLowerCase().includes(searchQuery) ||
               s.baseAsset.toLowerCase().includes(searchQuery) ||
               s.quoteAsset.toLowerCase().includes(searchQuery),
           )
           .slice(0, 50)
-          .map((s: any) => ({
+          .map((s) => ({
             symbol: s.symbol,
             name: `${s.baseAsset}/${s.quoteAsset}`,
             exchange: "BINANCE",
-            segment: s.status === "TRADING" ? "SPOT" : s.status,
+            segment: binanceMarket === "futures" ? "USD-M" : "SPOT",
             token: s.symbol,
           }));
       } catch (error) {
         console.error("Error fetching Binance symbols:", error);
+        return res.status(502).json({ error: "Failed to load Binance symbols" });
       }
     } else if (vendor === "upstox") {
       // Determine which exchanges to search

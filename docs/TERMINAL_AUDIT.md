@@ -1,0 +1,218 @@
+# Terminal Page Audit — 2026-11-28
+
+Scope: the `/terminal` route (`ui/src/app/(routes)/terminal/page.tsx`) and everything it renders or calls:
+
+| Area | Files |
+|---|---|
+| Order entry | `ui/src/components/watchlist/TradingWindow.tsx` |
+| Positions / orders / funds | `TradingPanelTabs.tsx`, `ui/src/contexts/trading-data-context.tsx` |
+| Charts & market feeds | `MultiTimeframeChart.tsx`, `MarketDepth.tsx`, `ui/src/lib/{chart-cache,binance-websocket,upstox-websocket}.ts` |
+| Watchlist shell | `Watchlist.tsx`, `useWatchlist.ts`, `SymbolSearchModal.tsx`, `WatchlistItemRow.tsx`, `WatchlistContextMenu.tsx`, `account-context.tsx` |
+| Backend touched | `web-server/src/routes/{orders,trading,positions,funds,watchlist,search,historical-data,upstox}.ts`, `binance-futures-order.service.ts`, `binance-futures.service.ts`, `auth-middleware.ts` |
+
+**Verification:** every finding was traced through the code. Findings marked ✔ were also re-checked by hand against the source. **PLAUSIBLE** means the code path is real, but the impact depends on how the exchange or runtime behaves, and that wasn't checked live.
+
+**Status legend:** 🟥 Open · 🟨 In progress · ✅ Fixed
+
+---
+
+## 0. Build blocker (uncommitted working tree)
+
+| ID | Finding | Status |
+|---|---|---|
+| **TA-000** ✔ | A half-applied find/replace added the new line in 8 files but never removed the old one. Results: duplicate class fields (`binance-websocket.ts`, `binance-price-service.ts`, `binance-order-monitor.ts`), a broken ternary `? a ? b : c` (`MarketDepth.tsx:166`, `binance-service.ts:217`), a redeclared `const wsUrl` (`BinanceClient.ts`), candle fetching started twice (`BinanceClient.ts`, both `setTimeout` and `waitForData`), an unreachable `return` (`trading.ts`), and a duplicated sentence in `ARCHITECTURE.md`. `npm run type-check` fails in **both** packages. | ✅ |
+
+---
+
+## 1. Critical — wrong orders or wrong data
+
+| ID | Finding | Location | Status |
+|---|---|---|---|
+| **TA-001** ✔ | **Quantity carries over across symbol switches.** It is stored in base units. The symbol-change reset effect never touches `quantity`, and the size-% effect is blocked by the `lastAppliedPercentage` guard. So 1.5 ETH (~$4.5k) becomes 1.5 BTC (~$150k). The old symbol's SL/TP can also carry over. | `TradingWindow.tsx:236-252`, `:1098` | ✅ |
+| **TA-002** ✔ | **A `/trading/summary` cache hit returns `{}`.** The server caches a *Promise* and passes it straight to `res.json`. Any refresh within 10s, or a second tab, shows "No open positions" and default tick/step sizes. | `web-server/src/routes/trading.ts:52-58` | ✅ |
+| **TA-003** ✔ | **Account switch can show and act on the previous account's positions.** `refreshAll` returns early while a fetch is in flight or within 1s of the last one, and responses aren't checked against the current account. Close / Close All then send account B with account A's symbol and qty. The stale data is also saved under B's localStorage key. | `trading-data-context.tsx:797-798`, `:698-715` | ✅ |
+| **TA-004** ✔ | **The futures order book is a random mock presented as live.** The USD-M `@depth20` stream sends `b`/`a`, but the code checks `bids`/`asks`. The "(mock)" label is hidden while the socket is open, and clicking a row fills a made-up price. | `MarketDepth.tsx:258` | ✅ |
+| **TA-005** ✔ | **Charts freeze or go blank once any per-chart timeframe override is saved.** The init effect and the timeframe-reload effect share `runIdRef`. Reload bumps it synchronously, so init always bails, `loadedSymbolRef` is never set, and live updates stay off. On symbol switch, reload calls `setData` on charts that were already removed. | `MultiTimeframeChart.tsx:1161`, `:1281`, `:1399` | ✅ |
+
+## 2. High — stop-loss safety net
+
+| ID | Finding | Location | Status |
+|---|---|---|---|
+| **TA-010** ✔ | **The SL is never checked against the entry side.** Submit only checks `stopLoss > 0`. After a Buy→Sell flip the SL stays below the price. The entry order is placed, the SL is rejected by the backend, and the position has no stop. The "Invalid TP" message is shown but doesn't block submit. | `TradingWindow.tsx:1147`, `:1011`, `:1973` | ✅ |
+| **TA-011** ✔ | **Retry SL/TP always fails for MARKET entries.** It sends `quantity: undefined, closePosition: true` with no futures fields. The route treats it as spot (400 "Unsupported order type"), or `roundToPrecision(undefined)` throws (500). The UI shows a generic axios message instead of the server's error text. | `TradingWindow.tsx:1353-1355`, `orders.ts:141-145`, `binance-futures-order.service.ts:195` | ✅ |
+| **TA-012** | **Spot accounts drop the mandatory SL/TP** without any warning, and the UI reports success. | `orders.ts:187-233` | ✅ |
+| **TA-013** | **Old SL/TP orders are never cancelled.** The cancellation filters algo orders on `type` instead of `orderType`, so old stops pile up. For non-algo orders, cancellation runs *before* the new SL/TP is validated, so an invalid new SL removes the existing stop. It also cancels the TP when no new TP was sent. | `binance-futures.service.ts:465`, `binance-futures-order.service.ts:343-405` | ✅ |
+| **TA-014** | **`lastPrice` is set to the entry price and never updated.** SL/TP checks therefore compare against entry: a long in profit can't move its SL to break-even. The LIMIT-close price also defaults to entry. | `TradingPanelTabs.tsx:401`, `:337-354`, `:638` | 🟥 |
+| **TA-015** | **Stop Market and Take Profit Mkt have no trigger-price input.** `stopPrice` is sent as NaN, and TP-market sends no trigger price at all. | `TradingWindow.tsx:2021-2022`, `:1210-1212` | 🟥 |
+| **TA-016** | **Symbol info and leverage go stale after a symbol switch,** because of the refresh throttle in TA-003. If a leverage above the symbol's maximum is sent and Binance rejects it, the backend logs and continues, so the order fills at the account's existing leverage. | `trading-data-context.tsx:797`, `TradingWindow.tsx:465-502`, `binance-futures-order.service.ts:190` | ✅ |
+| **TA-017** | **First-mount quantity is sized from a fake $1000 balance at 1x,** then locked in by the guard. Later leverage changes never resize it. | `TradingWindow.tsx:1095-1118` | ✅ |
+| **TA-018** | **Reduce-only/closing orders still require a new SL.** This can leave an orphaned `closePosition` stop behind, or trigger a spurious `sl_failed`. (PLAUSIBLE) | `TradingWindow.tsx:1147` | 🟥 |
+
+## 3. High — data sync and watchlist
+
+| ID | Finding | Location | Status |
+|---|---|---|---|
+| **TA-020** ✔ | **Removing a symbol is never saved.** The POST body has no `symbol`, so the server returns 400, and `res.ok` is never checked. The unit test asserts the broken body. | `useWatchlist.ts:653-657`, `watchlist.ts:242-250`, `useWatchlist.test.tsx:135-174` | ✅ |
+| **TA-021** | **The selected watchlist id is not reset on account switch.** Binance→Upstox keeps `"system-binance-futures"`, so every add returns 500. Between two Binance accounts, account A's custom list loads under B, because the server checks only `userId`. | `useWatchlist.ts:197-262`, `watchlist.ts:105,134` | 🟥 |
+| **TA-022** | **Symbols added during the session get a no-op price callback,** so their price stays at 0. | `useWatchlist.ts:598`, `binance-websocket.ts:299-304` | 🟥 |
+| **TA-023** | **Two `TradingWindow` instances are always mounted** (desktop and mobile, hidden only with CSS). This doubles polling, sockets, chart fetches and history requests. | `Watchlist.tsx:415-479` | ✅ |
+| **TA-024** | **Every watchlist load replaces the whole terminal with a skeleton.** This unmounts TradingWindow, loses form and chart state, and on mobile shows a blank screen. | `Watchlist.tsx:67-124`, `useWatchlist.ts:194` | 🟥 |
+| **TA-025** | **The panel is not refreshed after close, cancel or SL/TP changes.** The throttle and three cache layers (5s client, 2–5s promise, 10s server) serve stale data marked as fresh until the 60s poll. | `TradingPanelTabs.tsx:383,584,754,789` | ✅ |
+| **TA-026** | **Watchlist fetches run twice on mount and have no stale-response guard.** A late response for account A can overwrite B. | `useWatchlist.ts:197-400` | 🟥 |
+| **TA-027** | **The WebSocket disconnect flag lags one run behind.** As a result the Binance `!ticker@arr` socket leaks when switching to Upstox, and switching segments keeps the old socket. Callbacks pile up because `subscribe` never removes them. | `useWatchlist.ts:183,392`, `binance-websocket.ts:58-60,217-232` | 🟥 |
+| **TA-028** | **The selected symbol can be invalid for the account.** This happens with an empty watchlist or while loading. `lastSelectedSymbol` is stored globally, not per account. Clicking a position symbol that isn't in the list snaps the selection back. | `useWatchlist.ts:36,144-161` | 🟥 |
+| **TA-029** | **Client and server disagree on the watchlist response shape.** The client reads `watchlist.id/name`; the server sends `watchlistId/watchlistName`. Tests mock the wrong shape. | `useWatchlist.ts:226,264`, `watchlist.ts:181` | 🟥 |
+| **TA-030** | **Fetch errors are hidden.** The panel ignores the context's `error`, `lastRefresh` and `loading`. On Upstox, backend errors come back as `success: true, data: []`, so an outage looks like an empty account. | `TradingPanelTabs.tsx:107-112`, `orders.ts:28-34`, `positions.ts:58-65` | ✅ |
+| **TA-031** | **Cancel order has no confirmation, no pending state and no error message.** | `TradingPanelTabs.tsx:574-588` | 🟨 |
+| **TA-032** | **Close and SL/TP qty inputs are keyed by symbol only and never re-synced.** In hedge mode, LONG and SHORT positions share the same inputs. | `TradingPanelTabs.tsx:633-648`, `:256-265` | 🟥 |
+| **TA-033** | **Close All stops at the first failure** without reporting which positions were already closed. | `TradingPanelTabs.tsx:775-796` | 🟨 |
+| **TA-034** | **Order-history responses aren't checked against the current account.** A late response can overwrite another account's history. | `TradingPanelTabs.tsx:436-545` | 🟥 |
+| **TA-035** | **Dust positions can't be closed.** The min-notional check is applied to reduce-only orders, which Binance exempts. (PLAUSIBLE) | `binance-futures-order.service.ts:216-246` | 🟥 |
+| **TA-036** | **SL/TP orders placed with `closePosition` are dropped when orders are normalised,** so their coverage isn't counted and a duplicate SL/TP is allowed. (PLAUSIBLE) | `trading.ts:124-140`, `orders.ts:60-72` | 🟥 |
+
+## 4. Charts and market feeds
+
+| ID | Finding | Location | Status |
+|---|---|---|---|
+| **TA-040** | **The order book isn't cleared on symbol switch.** The previous symbol's levels stay on screen and remain clickable, and can be shown indefinitely if the new stream is silent. | `MarketDepth.tsx:84-89,316-332` | ✅ |
+| **TA-041** | **The order-book socket has no reconnect.** | `MarketDepth.tsx:293-307` | 🟥 |
+| **TA-042** | **Order-book grouping breaks for tick sizes ≥10** (groups by NaN), and asks are rounded down like bids, which crosses the book. | `MarketDepth.tsx:36-38` | 🟥 |
+| **TA-043** | **The backend candle cache stores the still-forming candle as final.** The cached, frozen last candle is then served to 1m candle-close refreshes and to history loads. | `historical-data.ts:208-222,281-288` | 🟥 |
+| **TA-044** | **History loads can stitch on an older, disconnected block of cached candles.** No gap check is made between the cache and `toDate`, so days can silently disappear. | `historical-data.ts:139,191-202` | 🟥 |
+| **TA-045** | **Live-candle bucketing uses fixed UTC epochs.** This is wrong for 1w (Binance weeks open on Monday), 1M, and all Upstox IST sessions. | `MultiTimeframeChart.tsx:194,321,352` | 🟥 |
+| **TA-046** | **Every candle close re-fetches every chart** and snaps them all back to the present. | `MultiTimeframeChart.tsx:1126-1145` | 🟥 |
+| **TA-047** | **A late `loadMoreHistory` response can be applied to a chart after its timeframe changed.** The symbol guard compares two values from the same closure, so it never fails. | `MultiTimeframeChart.tsx:999-1059` | 🟥 |
+| **TA-048** | **With the 2000-candle cap, a history page is discarded right after it's fetched,** and the view jumps. | `MultiTimeframeChart.tsx:1040-1059` | 🟥 |
+| **TA-049** | **The loading spinner gets stuck** when the user presses Refresh or changes a timeframe during the initial load. | `MultiTimeframeChart.tsx:501,1265` | ✅ |
+| **TA-050** | **The Binance ticker gives up after 5 tries (~15s).** If the first connect fails, callbacks are never registered. No stale-feed indicator exists anywhere. | `binance-websocket.ts:31,252-263`, `useWatchlist.ts:330-357` | 🟥 |
+| **TA-051** | **Chart fetches bypass the `api` client's token refresh.** They use raw `fetch` with the localStorage token. | `MultiTimeframeChart.tsx:842,947` | 🟥 |
+| **TA-052** | **The backend candle cache has no testnet key and no row limit** for queries starting at 0. | `historical-data.ts` | 🟥 |
+| **TA-053** | **Minor chart issues:** no ResizeObserver; charts built twice on mount; the countdown interval is rebuilt on every price tick; `chart-cache.ts` promises escape its try/catch. | various | 🟥 |
+
+## 5. Upstox on the terminal is non-functional
+
+| ID | Finding | Status |
+|---|---|---|
+| **TA-060** | **Order bodies are Binance-shaped and passed straight to `placeOrder`.** Place, close, SL and TP all fail. | 🟥 |
+| **TA-061** | **Orders are mapped from the wrong fields** (`id`/`side`/`type` become `''`). All day orders are listed regardless of status, and cancel calls `DELETE /orders/` with an empty id. | 🟥 |
+| **TA-062** | **Funds read the wrong fields** and always show 0. | 🟥 |
+| **TA-063** | **The live feed's `/authorize` call has no auth header** and retries forever. Quotes are POSTed to a GET route. Instrument keys fall back to `NSE_EQ\|SYMBOL`, which is invalid. | 🟥 |
+| **TA-064** | **Interval substitution is wrong.** For example, "1M" lowercases to "1m" and returns 1-minute candles. `toDate` is sent as an ISO datetime, but the API expects `YYYY-MM-DD`. | 🟥 |
+| **TA-065** | **Add-symbol drops `instrument_key`.** The same symbol on NSE and BSE collides. | 🟥 |
+
+Recommendation: hide Upstox on the terminal until it's addressed as its own project.
+
+## 6. Security
+
+| ID | Finding | Location | Status |
+|---|---|---|---|
+| **TA-070** ✔ | **`GET /api/search/symbols` has no auth and no rate limit.** Every call downloads Binance **spot** `exchangeInfo` (weight 20, several MB) without caching. Anonymous traffic can get the server IP banned by Binance, which would also block trading. The terminal trades futures but is offered spot-only pairs. | `search.ts:93-110` | ✅ |
+| **TA-071** | **Access tokens can end up in logs.** `requireAuth` accepts `?token=` on every route, and `morgan("combined")` writes full URLs to the production logs. | `auth-middleware.ts:112`, `server.ts:113` | 🟥 |
+| **TA-072** | **JWT handling.** `JWT_SECRET` has a hard-coded fallback, and signatures are compared with `!==` instead of a constant-time comparison. | `auth-middleware.ts:9` | 🟥 |
+| **TA-073** | **Default-watchlist lookups don't filter by `userId`.** The shared demo account id makes this return 403 for other users. | `watchlist.ts:108,209,296` | ✅ |
+| **TA-074** | **Watchlist routes don't validate input** (`name`, `marketType`, `symbols[]`). A non-ObjectId id gives 500 instead of 400. | `watchlist.ts` | 🟥 |
+| ok | `/orders`, `/trading/summary` and `/watchlist` all enforce auth and ownership. The server caches are keyed per account, so no data leaks between users. No XSS was found: symbols are rendered through JSX. | | — |
+
+## 7. Lower priority / maintainability
+
+- TA-080: `TradingWindow.tsx` is 2926 lines, of which about 500 are inline `<style>`. The decimals-from-tick logic is copy-pasted about 9 times.
+- TA-081: `any` usages break the AGENTS.md rule: `TradingWindow.tsx:124,1306,1326,1426,2015`, `TradingPanelTabs.tsx:22,364,384,738,755,790`, `trading-data-context.tsx:741-743`, and `watchlist.ts` throughout.
+- TA-082: The TradingDataContext value isn't memoised, so every consumer re-renders on each `loading` toggle. `addSymbol`/`removeSymbol` aren't memoised either, which defeats `WatchlistItemRow`'s `memo` on about 500 rows every 500ms.
+- TA-083: `WatchlistContextMenu.tsx:170` returns before a hook is called, which breaks the Rules of Hooks.
+- TA-084: `SymbolSearchModal.tsx` uses `:global(.dark)` inside a plain `<style>` tag, so dark mode is broken and generic class names leak globally.
+- TA-085: `calc(100vh - 3.5rem - 2rem)` ignores the header's 1px border, so the page scrolls by 1px. On mobile it should use `dvh`.
+- TA-086: Prices aren't snapped to `tickSize`. Post-order reset hard-codes quantity to `"0.001"`. Default leverage is the symbol's maximum.
+- TA-087: Tests mock contracts the server doesn't implement (TA-020, TA-029), and they only cover the happy-path LIMIT order. None of the critical findings are covered.
+
+---
+
+## Progress log
+
+| Date | Items | Change | Tests |
+|---|---|---|---|
+| 2026-11-28 | TA-000 | Removed the stale line left by each half-applied edit, keeping the intended new Binance routed endpoints (`/public` depth, `/market` tickers, `/private` user data). Candle fetching now starts once, after `waitForData`. | type-check green in both packages |
+| 2026-11-28 | TA-002 | A `/trading/summary` cache hit now awaits the cached Promise before responding. | `web-server/src/routes/trading.test.ts` (fails without the fix) |
+| 2026-11-28 | TA-001, TA-017 | Symbol/account change clears quantity, stopPrice, SL and TP. The size-% effect is keyed on `symbol \| % \| leverage \| balance-known` instead of % alone, so it resizes on symbol switch, on leverage change, and once the real balance arrives. **Behaviour change:** a manually typed quantity is replaced by the size-% quantity when the symbol or leverage changes. | `TradingWindow.test.tsx` TA-001 |
+| 2026-11-28 | TA-010 | New pure `validateSlTpSides()` blocks submits whose SL/TP are on the wrong side of the entry price, have an invalid TP (e.g. negative), or have no live price for a MARKET order. Flipping BUY↔SELL clears SL/TP so the auto-fill re-derives them. | `TradingWindow.test.tsx` TA-010 ×2, `validateSlTpSides` table tests |
+| 2026-11-28 | TA-011 | Backend: `closePosition` STOP_MARKET / TAKE_PROFIT_MARKET orders skip quantity rounding and size checks and are sent without a quantity. Other order types are rejected, as is a missing stopPrice. `/orders/place` now infers the futures segment from `closePosition`. Frontend: the retry error shows the server's message; the retry payload is typed (`any` removed). | `binance-futures-order.service.test.ts` ×3, `TradingWindow.test.tsx` TA-011 |
+
+| 2026-11-29 | TA-003 | `trading-data-context` refresh path rewritten. Each request is tagged with `account\|symbol` and a sequence number, and a response is applied only if it is still the latest request for the current selection. Dedupe and throttle now apply per selection, so a switch is never dropped. Account-scoped state is *replaced* on account switch (by that account's cache, or emptied), and localStorage saves are skipped unless the data belongs to the selected account. | `trading-data-context.test.tsx` (late response discarded, cleared on switch) |
+| 2026-11-29 | TA-016 | `symbolInfo` is now derived from `{symbol, info}` state and can never describe a symbol other than `activeSymbol`. TradingWindow clamps the selected leverage whenever the exchange maximum drops below it. | `trading-data-context.test.tsx` (symbol switch) |
+| 2026-11-29 | TA-025 | New `refreshAll({ force: true })` bypasses the throttle, client caches and the server's 10s cache (`/trading/summary?fresh=1`). It is used after place, close, close-all, cancel and SL/TP, and by the manual Refresh buttons. The server now sends `Cache-Control: private, no-store` instead of `max-age=5`. | `trading-data-context.test.tsx` (forced), `trading.test.ts` (fresh) |
+| 2026-11-29 | TA-030 | A failed summary now throws instead of returning empty lists, and rejected promises are no longer re-served from the promise cache. TradingPanelTabs shows a banner with the error and the time of the last good data. | `trading-data-context.test.tsx` (error keeps last good data) |
+| 2026-11-29 | TA-031, TA-033 (partial) | Cancel failures now raise an alert, and the list is force-refreshed whether the cancel succeeded or failed. Close All force-refreshes even when it fails part-way. **Still open:** cancel confirmation and a pending state; Close All continuing past failures and reporting which positions closed. | — |
+| 2026-11-29 | TA-004, TA-040 | New pure `parseDepthMessage()` accepts both the futures (`b`/`a`) and spot (`bids`/`asks`) shapes. The book and the connected flag are tagged with their stream, so the previous symbol's book is never shown. The placeholder book is labelled ("(mock)" or "(waiting for data)") and its rows are no longer clickable. | `MarketDepth.test.tsx` |
+| 2026-11-29 | TA-082 (partial) | The TradingDataContext value and `existingPosition` are memoised. | — |
+
+| 2026-11-29 | TA-070 | `/api/search/*` now requires auth. Binance search uses the shared, cached and rate-limit-scheduled futures `exchangeInfo` (USD-M, `TRADING` contracts only) instead of downloading spot `exchangeInfo` on every request. `market=spot` is still available explicitly and is cached for 1h. Upstream failures return 502 instead of an empty success. The modal uses the authenticated `api` client and ignores out-of-order responses (TA-018 side fix). **Not done:** per-user rate limiting. The caches remove the upstream amplification, but not the request volume. | `search.test.ts` |
+| 2026-11-29 | TA-020 | `removeSymbol` calls `DELETE /api/watchlist/symbols?symbol=…`, checks `res.ok`, and rolls back the list, data and selection on failure. The WS unsubscribe happens only after success. The test that asserted the broken POST body was replaced. | `useWatchlist.test.tsx` ×2 |
+| 2026-11-29 | TA-073 | The three default-watchlist `findOne` lookups now include `userId`. No unique index conflicts: the model has only non-unique `{userId, accountId[, isDefault]}` indexes. | — |
+| 2026-11-29 | TA-023 | New `useMediaQuery` hook (`useSyncExternalStore`, returns `null` until the viewport is known). `Watchlist` mounts exactly one `TradingWindow`, in the visible layout. **Behaviour change:** crossing the `md` breakpoint (e.g. rotating a tablet) remounts the TradingWindow and resets its form. | `Watchlist.test.tsx` ×3 |
+| 2026-11-29 | TA-005, TA-049, TA-053 (double build) | `runIdRef` is now owned only by the chart-lifecycle init effect. Data loads into an existing chart (init, expand, per-chart timeframe reload, Refresh) use per-chart load tokens plus `disposed` checks. The reload effect fires only for slots whose timeframe actually changed, and a removed override reverts to that slot's default. Init reads the latest timeframes from a ref. The expand effect waits until init has built the charts, so each chart is built once on mount instead of twice. | `MultiTimeframeChart.test.tsx` ×3 (live updates with a saved override, rebuild on symbol switch, single build) |
+
+| 2026-11-29 | TA-013 | SL/TP are validated against the mark price, and for LIMIT entries also against the limit price, **before** the entry is placed. An invalid stop rejects the whole order ("… Order not placed.") instead of opening an unprotected position. Algo SL/TP lookups use `orderType`. Replacement is now targeted: MARKET entries replace only the existing `closePosition` order of the kind being placed (an SL-only order keeps the existing TP); LIMIT entries cancel nothing; stop *entry* orders and quantity-based stops are never cancelled. **Behaviour change:** a wrong-side SL/TP now fails the request instead of returning a warning. | `binance-futures-order.service.test.ts` ×5 (+1 updated) |
+| 2026-11-29 | TA-012 | Decision: fail closed. Binance spot orders carrying SL/TP are rejected with a 400 and are not placed. Plain spot orders still work. **Consequence:** the order form requires an SL, so spot accounts currently can't trade from the terminal. Real spot protection (STOP_LOSS/OCO after fill) is a separate feature. | `orders.test.ts` |
+
+Every regression test above was mutation-checked: it fails when its fix is reverted.
+
+## Root causes
+
+1. **No stale-response guards.** Async results aren't tagged with the account or symbol they were requested for, and state isn't cleared when those change. This causes TA-003, TA-016, TA-026, TA-034, TA-040 and TA-047.
+2. **Effects that interact, each with a "run once" guard.** Derived order state (qty, SL/TP, leverage) leaks from a previous symbol, side or balance: TA-001, TA-005, TA-010, TA-017.
+3. **Contract drift between client and server, hidden by mocks.** TA-011, TA-020, TA-029 and TA-060–065.
+4. **The backend candle cache treats the still-forming candle as final.** TA-043 and TA-044.
+
+## Fix plan
+
+| Phase | Items |
+|---|---|
+| 1 — Build green | TA-000 |
+| 2 — Money at risk | TA-001, TA-010, TA-011 (+ regression tests) |
+| 3 — Data correctness | TA-002, TA-003, TA-004, then one guarded refresh path in `trading-data-context` (request tagging, cache bypass after changes, error surfacing) covering TA-016, TA-025 and TA-030 |
+| 4 — Visible breakage | TA-005, TA-020, TA-070, TA-023 |
+| 5 — Rest of §2–4 | by severity |
+| 6 — Upstox | §5, as its own project |
+
+---
+
+## Dependency upgrade watch-list
+
+`npm outdated` snapshot taken 2026-11-28. Node runtime is **v23.11.0**, an odd-numbered release that is past end-of-life. Move to an active LTS line and pin it with `.nvmrc` and `engines` (web-server currently allows `>=18`).
+
+### Safe within current majors (do first, low risk)
+
+| Package | Current → Latest | Notes |
+|---|---|---|
+| `next` / `eslint-config-next` | 16.1.2 → 16.4.6 | Pinned exactly. Bump both together. |
+| `react` / `react-dom` / `@types/react*` | 19.2.3 → 19.3.x | Pinned exactly. |
+| `lightweight-charts` | 5.2.0 → 5.3.0 | Touches TA-005 and TA-045–049. Re-test charts after the bump. |
+| `@radix-ui/*` | various minors | |
+| `axios` | 1.18.1 → 1.21.1 (both packages) | |
+| `ws`, `@types/ws`, `morgan`, `compression`, `node-cron`, `upstox-js-sdk` (2.29 → 2.32) | patch/minor | Check `upstox-js-sdk` alongside §5. |
+| `mongoose` | 8.24.1 → 8.24.11 | Patch within 8.x. |
+| test tooling: `@playwright/test`, `@testing-library/*`, `@vitejs/plugin-react`, `postcss`, `autoprefixer`, `tailwind-merge`, `protobufjs` (ui 8.x) | minor | |
+
+### Major upgrades: each needs its own change
+
+| Package | Current → Latest | What to watch for |
+|---|---|---|
+| `express` + `@types/express` | 4.22 → 5.3 | Express 5 forwards rejected promises from async handlers to the error handler natively, so `asyncHandler` becomes optional. `req.query` becomes a read-only getter; check for code that mutates it. Route path syntax changes: wildcards need names and optional-param syntax differs. Some deprecated `res` signatures are removed. Upgrade after the backend fixes here, so the two changes aren't mixed. |
+| `mongoose` | 8 → 9 | Read the migration guide. Re-test the `insertMany({ordered:false})` duplicate handling in `historical-data.ts` (TA-043). |
+| `typescript` | 5.9 → 7.0 (both) | Major compiler change. Upgrade separately, after `type-check` is green on 5.9. |
+| `tailwindcss` | 3.4 → 4.x | CSS-first config and a new engine. This is a migration project; use the official upgrade tool. |
+| `eslint` (web-server) + `@typescript-eslint/*` | 8 / 7 → 9 / 8 | Requires moving to flat config. The UI already uses eslint 9. |
+| `lucide-react` | 0.562 → 1.x | 1.0 renamed and removed some icons. Grep the icon imports. |
+| `msw` | 2 → 3 | Affects the test harness from BG-015. Upgrade together with the TA-087 test fixes. |
+| `@testing-library/jest-dom` | 6 → 8 | Check the matcher setup in `vitest` config. |
+| `@tanstack/react-table` | 8 → 9 | API changes. Used outside the terminal. |
+| `helmet` 7 → 8, `dotenv` 16 → 18, `web-push` 3 → 4, `@types/node` 20 → current LTS | | Check the defaults each one changes (CSP headers, dotenv logging). |
+| `protobufjs` (web-server) | 7 → 8 | The UI is already on 8. |
+
+**Note:** npm reports `jsdom` "latest" as 27.0.1, which is *older* than the installed 29.1.1. Leave it as is.
+
+### Ordering rules
+
+1. Get type-check and tests green first (TA-000). Never upgrade on a red build.
+2. Do one major per commit or PR, and run `type-check`, `lint` and tests after each.
+3. Don't bump `lightweight-charts` and `express` in the same change as the terminal fixes that touch the same code. Keep the bisect surface small.
+4. Fixes written in this audit should avoid patterns that the majors above remove: mutating `req.query`, unnamed wildcard routes, and lucide icon names that 1.0 removed.

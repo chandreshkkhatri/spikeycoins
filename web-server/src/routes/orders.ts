@@ -137,9 +137,13 @@ router.post(
       result = await upstoxClient.placeOrder(orderParams as UpstoxPlaceOrderParams);
     } else if (account.accountType === "binance") {
       // Detect trading segment from metadata, or infer from order params
-      // If leverage, stopLoss, or takeProfit is set, it's a futures order
+      // If leverage, stopLoss, takeProfit or closePosition is set, it's a futures order
+      // (closePosition comes from SL/TP retries, which carry no leverage/SL/TP fields).
       const hasFuturesParams =
-        orderParams.leverage || orderParams.stopLoss || orderParams.takeProfit;
+        orderParams.leverage ||
+        orderParams.stopLoss ||
+        orderParams.takeProfit ||
+        orderParams.closePosition === true;
       const tradingSegment =
         account.metadata?.tradingSegment ||
         (hasFuturesParams ? "usdm" : "spot");
@@ -193,6 +197,17 @@ router.post(
           return res.status(400).json({
             error:
               "symbol, side, type and quantity are required for Binance spot orders",
+          });
+        }
+
+        // Fail closed (TA-012): attached SL/TP are only implemented for futures. They used to
+        // be silently dropped here while the response reported success, so the user believed
+        // the position was protected.
+        if (orderParams.stopLoss || orderParams.takeProfit) {
+          return res.status(400).json({
+            error:
+              "Stop loss / take profit orders are not supported for Binance spot accounts yet. " +
+              "The order was not placed.",
           });
         }
 

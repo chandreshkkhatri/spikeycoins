@@ -5,6 +5,7 @@ import {
   placeFuturesOrderWithRisk,
 } from "./binance-futures-order.service";
 import { BinanceService } from "./binance-service";
+import { BinanceFuturesService } from "./binance-futures.service";
 
 function makeMockBinanceService(overrides: Record<string, unknown> = {}) {
   const defaultExchangeInfo = {
@@ -261,8 +262,9 @@ describe("binance-futures-order.service", () => {
 
       await placeFuturesOrderWithRisk(mockService, params);
 
-      // Cancels existing SL/TP orders first on opposite side (SELL)
-      expect(mockService.cancelFuturesSlTpOrders).toHaveBeenCalledWith("BTCUSDT", "SELL");
+      // LIMIT entries leave existing protection alone (TA-013): the new SL/TP are
+      // quantity-based for this order only, and the limit may never fill.
+      expect(mockService.cancelFuturesSlTpOrders).not.toHaveBeenCalled();
 
       // Verify SL placement on opposite side (SELL)
       expect(mockService.placeFuturesAlgoOrder).toHaveBeenCalledWith(
@@ -362,6 +364,140 @@ describe("binance-futures-order.service", () => {
 
       const result = await placeFuturesOrderWithRisk(mockService, params);
       expect(result.roundedQuantity).toBe(0.124);
+    });
+
+    // Regression for TA-011: SL/TP retry after a MARKET entry sends closePosition with no
+    // quantity. It used to crash in roundToPrecision(undefined) with a 500.
+    it("places a closePosition STOP_MARKET without a quantity (SL retry path)", async () => {
+      const mockService = makeMockBinanceService();
+      const result = await placeFuturesOrderWithRisk(mockService, {
+        symbol: "BTCUSDT",
+        side: "SELL",
+        type: "STOP_MARKET",
+        stopPrice: 60000.123,
+        closePosition: true,
+      });
+
+      expect(mockService.placeFuturesAlgoOrder).toHaveBeenCalledTimes(1);
+      const algoParams = vi.mocked(mockService.placeFuturesAlgoOrder).mock.calls[0][0];
+      expect(algoParams).toMatchObject({
+        symbol: "BTCUSDT",
+        side: "SELL",
+        type: "STOP_MARKET",
+        triggerPrice: 60000.12,
+        closePosition: true,
+      });
+      expect(algoParams.quantity).toBeUndefined();
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+      expect(mockService.cancelFuturesSlTpOrders).not.toHaveBeenCalled();
+      expect(result.slError).toBeNull();
+    });
+
+    it("rejects closePosition on non-conditional order types", async () => {
+      const mockService = makeMockBinanceService();
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "SELL", type: "MARKET", closePosition: true,
+        }),
+      ).rejects.toThrow(/closePosition is only supported/);
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+    });
+
+    it("rejects closePosition without a stopPrice", async () => {
+      const mockService = makeMockBinanceService();
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "SELL", type: "STOP_MARKET", closePosition: true,
+        }),
+      ).rejects.toThrow(/requires a stopPrice/);
+      expect(mockService.placeFuturesAlgoOrder).not.toHaveBeenCalled();
+    });
+  });
+
+  // --- TA-013: SL/TP validation and replacement ---------------------------------------
+  describe("SL/TP safety (TA-013)", () => {
+    it("rejects the whole order before placing the entry when the SL is on the wrong side of mark", async () => {
+      const mockService = makeMockBinanceService(); // mark 65000
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "BUY", type: "MARKET", quantity: 0.1, stopLoss: 66000,
+        }),
+      ).rejects.toThrow(/Stop Loss \(66000\) must be below current price \(65000\).*Order not placed/);
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+      expect(mockService.cancelFuturesSlTpOrders).not.toHaveBeenCalled();
+      expect(mockService.placeFuturesAlgoOrder).not.toHaveBeenCalled();
+    });
+
+    it("rejects a LIMIT whose SL is valid vs mark but on the wrong side of the limit price", async () => {
+      const mockService = makeMockBinanceService(); // mark 65000
+      await expect(
+        placeFuturesOrderWithRisk(mockService, {
+          symbol: "BTCUSDT", side: "BUY", type: "LIMIT", quantity: 0.1, price: 60000, stopLoss: 62000,
+        }),
+      ).rejects.toThrow(/must be below limit price \(60000\)/);
+      expect(mockService.placeFuturesOrder).not.toHaveBeenCalled();
+    });
+
+    it("for MARKET entries replaces only the existing closePosition order of the kind being placed", async () => {
+      const mockService = makeMockBinanceService();
+      await placeFuturesOrderWithRisk(mockService, {
+        symbol: "BTCUSDT", side: "BUY", type: "MARKET", quantity: 0.1, stopLoss: 64000,
+      });
+
+      // Only the SL kind is replaced: an existing TP must survive an SL-only order.
+      expect(mockService.cancelFuturesSlTpOrders).toHaveBeenCalledTimes(1);
+      expect(mockService.cancelFuturesSlTpOrders).toHaveBeenCalledWith("BTCUSDT", "SELL", {
+        types: ["STOP_MARKET"],
+        closePositionOnly: true,
+      });
+      // Entry is placed before any cancel/replace happens
+      const entryOrder = vi.mocked(mockService.placeFuturesOrder).mock.invocationCallOrder[0];
+      const cancelOrder = vi.mocked(mockService.cancelFuturesSlTpOrders).mock.invocationCallOrder[0];
+      expect(entryOrder).toBeLessThan(cancelOrder);
+    });
+  });
+
+  describe("BinanceFuturesService SL/TP lookup (TA-013)", () => {
+    const stubService = (openOrders: unknown[], algoOrders: unknown[]) => ({
+      getFuturesOpenOrders: vi.fn().mockResolvedValue(openOrders),
+      getFuturesOpenAlgoOrders: vi.fn().mockResolvedValue(algoOrders),
+      cancelFuturesOrder: vi.fn().mockResolvedValue({}),
+      cancelFuturesAlgoOrder: vi.fn().mockResolvedValue({}),
+      getFuturesSlTpOrders: BinanceFuturesService.prototype.getFuturesSlTpOrders,
+    });
+
+    it("finds algo SL/TPs by orderType (algo orders have no `type` field)", async () => {
+      const svc = stubService([], [
+        { algoId: 7, symbol: "BTCUSDT", orderType: "STOP_MARKET", side: "SELL", triggerPrice: "60000", closePosition: true },
+        { algoId: 8, symbol: "BTCUSDT", orderType: "TAKE_PROFIT_MARKET", side: "SELL", triggerPrice: "70000", closePosition: true },
+        { algoId: 9, symbol: "BTCUSDT", orderType: "TRAILING_STOP_MARKET", side: "SELL", triggerPrice: "1" },
+      ]);
+      const found = await BinanceFuturesService.prototype.getFuturesSlTpOrders.call(svc, "BTCUSDT");
+      expect(found.map((o) => [o.orderId, o.type, o.isAlgo, o.closePosition])).toEqual([
+        [7, "STOP_MARKET", true, true],
+        [8, "TAKE_PROFIT_MARKET", true, true],
+      ]);
+    });
+
+    it("cancels only matching closePosition stops, never stop entries or quantity-based stops", async () => {
+      const svc = stubService(
+        [
+          // a user's STOP_MARKET *entry* order (not reduce-only / closePosition)
+          { orderId: 1, symbol: "BTCUSDT", type: "STOP_MARKET", side: "SELL", stopPrice: "59000" },
+          // quantity-based protection from an earlier LIMIT entry
+          { orderId: 2, symbol: "BTCUSDT", type: "STOP_MARKET", side: "SELL", stopPrice: "61000", reduceOnly: true },
+        ],
+        [
+          { algoId: 3, symbol: "BTCUSDT", orderType: "STOP_MARKET", side: "SELL", triggerPrice: "60000", closePosition: true },
+          { algoId: 4, symbol: "BTCUSDT", orderType: "TAKE_PROFIT_MARKET", side: "SELL", triggerPrice: "70000", closePosition: true },
+        ],
+      );
+      const results = await BinanceFuturesService.prototype.cancelFuturesSlTpOrders.call(
+        svc, "BTCUSDT", "SELL", { types: ["STOP_MARKET"], closePositionOnly: true },
+      );
+      expect(results.map((r) => r.orderId)).toEqual([3]);
+      expect(svc.cancelFuturesAlgoOrder).toHaveBeenCalledWith("BTCUSDT", 3);
+      expect(svc.cancelFuturesOrder).not.toHaveBeenCalled();
     });
   });
 });

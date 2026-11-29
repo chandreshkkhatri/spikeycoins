@@ -1,5 +1,44 @@
 import { BinanceClientBase } from "./binance-client-base";
 
+export type SlTpType = "STOP_MARKET" | "TAKE_PROFIT_MARKET";
+const isSlTpType = (type: string | undefined): type is SlTpType =>
+  type === "STOP_MARKET" || type === "TAKE_PROFIT_MARKET";
+
+/** Open SL/TP order, normalised across the regular and algo order APIs. */
+export interface FuturesSlTpOrder {
+  orderId: number;
+  symbol: string;
+  type: SlTpType;
+  side: string;
+  stopPrice: string;
+  closePosition: boolean;
+  reduceOnly: boolean;
+  isAlgo: boolean;
+  algoId?: number;
+}
+
+interface RawFuturesOrder {
+  orderId: number;
+  symbol: string;
+  type: string;
+  side: string;
+  stopPrice?: string;
+  closePosition?: boolean;
+  reduceOnly?: boolean;
+}
+
+interface RawFuturesAlgoOrder {
+  algoId: number;
+  symbol: string;
+  orderType?: string;
+  type?: string;
+  side: string;
+  triggerPrice?: string;
+  price?: string;
+  closePosition?: boolean;
+  reduceOnly?: boolean;
+}
+
 /**
  * Binance Futures Service - Handles Futures-specific API calls
  */
@@ -438,39 +477,38 @@ export class BinanceFuturesService {
   /**
    * Get existing SL/TP orders for a symbol (STOP_MARKET and TAKE_PROFIT_MARKET)
    */
-  async getFuturesSlTpOrders(symbol: string): Promise<
-    Array<{
-      orderId: number;
-      symbol: string;
-      type: string;
-      side: string;
-      stopPrice: string;
-      isAlgo?: boolean;
-      algoId?: number;
-    }>
-  > {
+  async getFuturesSlTpOrders(symbol: string): Promise<FuturesSlTpOrder[]> {
     try {
-      const openOrders = await this.getFuturesOpenOrders(symbol);
-      const regularSlTps = openOrders.filter(
-        (order: { type: string }) =>
-          order.type === "STOP_MARKET" || order.type === "TAKE_PROFIT_MARKET",
-      );
+      const openOrders: RawFuturesOrder[] = await this.getFuturesOpenOrders(symbol);
+      const regularSlTps: FuturesSlTpOrder[] = openOrders
+        .filter((order) => isSlTpType(order.type))
+        .map((order) => ({
+          orderId: order.orderId,
+          symbol: order.symbol,
+          type: order.type as SlTpType,
+          side: order.side,
+          stopPrice: String(order.stopPrice),
+          closePosition: order.closePosition === true,
+          reduceOnly: order.reduceOnly === true,
+          isAlgo: false,
+        }));
 
-      let algoSlTps: any[] = [];
+      let algoSlTps: FuturesSlTpOrder[] = [];
       try {
         const algoOrders = await this.getFuturesOpenAlgoOrders(symbol);
-        const algoArray = Array.isArray(algoOrders) ? algoOrders : [];
+        const algoArray: RawFuturesAlgoOrder[] = Array.isArray(algoOrders) ? algoOrders : [];
         algoSlTps = algoArray
-          .filter(
-            (order: { type: string }) =>
-              order.type === "STOP_MARKET" || order.type === "TAKE_PROFIT_MARKET",
-          )
-          .map((order: any) => ({
+          // Algo orders expose their type as `orderType`, not `type`. Filtering on `type`
+          // matched nothing, so existing algo SL/TPs were never found or replaced (TA-013).
+          .filter((order) => isSlTpType(order.orderType ?? order.type))
+          .map((order) => ({
             orderId: order.algoId,
             symbol: order.symbol,
-            type: order.type,
+            type: (order.orderType ?? order.type) as SlTpType,
             side: order.side,
             stopPrice: String(order.triggerPrice || order.price),
+            closePosition: order.closePosition === true,
+            reduceOnly: order.reduceOnly === true,
             isAlgo: true,
             algoId: order.algoId,
           }));
@@ -488,14 +526,23 @@ export class BinanceFuturesService {
   }
 
   /**
-   * Cancel specific SL/TP orders for a symbol
+   * Cancel SL/TP orders for a symbol, optionally narrowed by side, order type, and to
+   * whole-position (closePosition) stops only. Narrowing matters: cancelling every
+   * STOP_MARKET on a side also removes quantity-based protection and stop *entry* orders.
    */
-  async cancelFuturesSlTpOrders(symbol: string, side?: "BUY" | "SELL") {
+  async cancelFuturesSlTpOrders(
+    symbol: string,
+    side?: "BUY" | "SELL",
+    filter: { types?: SlTpType[]; closePositionOnly?: boolean } = {},
+  ) {
     try {
       const slTpOrders = await this.getFuturesSlTpOrders(symbol);
-      const ordersToCancel = side
-        ? slTpOrders.filter((o: { side: string }) => o.side === side)
-        : slTpOrders;
+      const ordersToCancel = slTpOrders.filter(
+        (o) =>
+          (!side || o.side === side) &&
+          (!filter.types || filter.types.includes(o.type)) &&
+          (!filter.closePositionOnly || o.closePosition),
+      );
 
       const results = [];
       for (const order of ordersToCancel) {

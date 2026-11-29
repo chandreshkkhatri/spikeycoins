@@ -620,14 +620,15 @@ export function useWatchlist({
   };
 
   const removeSymbol = async (symbol: string) => {
+    // Snapshot for rollback if the server rejects the removal
+    const prevItems = watchlistItems;
+    const prevSymbols = watchlistSymbols;
+    const prevItemsData = watchlistItemsData;
+    const prevSelected = selectedSymbol;
+
     setWatchlistItems((prev) => prev.filter((item) => item.symbol !== symbol));
     setWatchlistSymbols((prev) => prev.filter((s) => s !== symbol));
-
-    if (selectedAccount?.accountType === "binance") {
-      binanceWebSocketService.removeSymbol(symbol);
-    } else if (selectedAccount?.accountType === "upstox") {
-      upstoxWebSocket.removeSymbol(symbol);
-    }
+    setWatchlistItemsData((prev) => prev.filter((item) => item.symbol !== symbol));
 
     if (selectedSymbol === symbol && watchlistItems.length > 1) {
       setSelectedSymbol(
@@ -635,37 +636,40 @@ export function useWatchlist({
       );
     }
 
-    if (selectedAccount) {
-      try {
-        const remainingItems = watchlistItemsData.filter(
-          (item) => item.symbol !== symbol
-        );
+    if (!selectedAccount) return;
 
-        setWatchlistItemsData(remainingItems);
-
-        const body: {
-          accountId: string;
-          marketType: string;
-          items: unknown[];
-          watchlistId?: string;
-        } = {
-          accountId: selectedAccount._id,
-          marketType,
-          items: remainingItems,
-        };
-
-        if (currentWatchlistId) {
-          body.watchlistId = currentWatchlistId;
-        }
-
-        await fetch(getApiUrl("/api/watchlist/symbols"), {
-          method: "POST",
-          headers: getAuthHeaders(),
-          body: JSON.stringify(body),
-        });
-      } catch (err) {
-        console.error("Failed to remove symbol from watchlist:", err);
+    try {
+      // Use the dedicated DELETE endpoint. The old code POSTed the remaining items to the
+      // add-symbol route, which requires `symbol` and always answered 400, so removals
+      // silently reappeared on reload (TA-020).
+      const params = new URLSearchParams({ symbol });
+      if (currentWatchlistId) {
+        params.set("watchlistId", currentWatchlistId);
+      } else {
+        params.set("accountId", selectedAccount._id);
+        params.set("marketType", marketType);
       }
+
+      const response = await fetch(
+        getApiUrl(`/api/watchlist/symbols?${params.toString()}`),
+        { method: "DELETE", headers: getAuthHeaders() }
+      );
+      if (!response.ok) {
+        throw new Error(`Failed to remove symbol (HTTP ${response.status})`);
+      }
+
+      if (selectedAccount.accountType === "binance") {
+        binanceWebSocketService.removeSymbol(symbol);
+      } else if (selectedAccount.accountType === "upstox") {
+        upstoxWebSocket.removeSymbol(symbol);
+      }
+    } catch (err) {
+      console.error("Failed to remove symbol from watchlist:", err);
+      setError("Failed to remove symbol from watchlist");
+      setWatchlistItems(prevItems);
+      setWatchlistSymbols(prevSymbols);
+      setWatchlistItemsData(prevItemsData);
+      setSelectedSymbol(prevSelected);
     }
   };
 

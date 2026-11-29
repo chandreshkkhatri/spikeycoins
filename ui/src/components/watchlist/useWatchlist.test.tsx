@@ -150,12 +150,14 @@ describe("useWatchlist integration", () => {
     expect(result.current.error).toBe("Failed to add symbol to watchlist");
   });
 
-  it("should remove a symbol locally and persist it to backend", async () => {
-    let capturedBody: { symbol?: string; items?: unknown[] } | null = null;
+  // TA-020: removal must hit the DELETE route with the symbol. The old test asserted the
+  // broken POST body (no `symbol`), which the server rejects with 400.
+  it("should remove a symbol locally and persist it via DELETE", async () => {
+    let deleteUrl: URL | null = null;
     server.use(
-      http.post("*/api/watchlist/symbols", async ({ request }) => {
-        capturedBody = (await request.json()) as { symbol?: string; items?: unknown[] };
-        return HttpResponse.json({ success: true });
+      http.delete("*/api/watchlist/symbols", ({ request }) => {
+        deleteUrl = new URL(request.url);
+        return HttpResponse.json({ success: true, symbols: ["ETHUSDT"] });
       })
     );
 
@@ -170,25 +172,49 @@ describe("useWatchlist integration", () => {
     await waitFor(() => {
       expect(result.current.loading).toBe(false);
     });
-
     expect(result.current.watchlistSymbols).toContain("BTCUSDT");
 
-    // Call removeSymbol inside act
-    act(() => {
-      result.current.removeSymbol("BTCUSDT");
+    await act(async () => {
+      await result.current.removeSymbol("BTCUSDT");
     });
 
-    // Local update verification
     expect(result.current.watchlistSymbols).not.toContain("BTCUSDT");
+    expect(deleteUrl).not.toBeNull();
+    const url = deleteUrl as unknown as URL;
+    expect(url.searchParams.get("symbol")).toBe("BTCUSDT");
+    expect(
+      url.searchParams.get("watchlistId") ?? url.searchParams.get("accountId")
+    ).toBeTruthy();
+    expect(result.current.error).toBeNull();
+  });
 
-    // Wait for the api call to be triggered
+  it("should roll back a removal the server rejects", async () => {
+    server.use(
+      http.delete("*/api/watchlist/symbols", () =>
+        HttpResponse.json({ error: "boom" }, { status: 500 })
+      )
+    );
+
+    const { result } = renderHookWithProviders(() =>
+      useWatchlist({
+        selectedAccount: mockBinanceAccount,
+        accounts: mockAccounts,
+        marketType: "binance-futures"
+      })
+    );
+
     await waitFor(() => {
-      expect(capturedBody).not.toBeNull();
+      expect(result.current.loading).toBe(false);
+    });
+    const before = [...result.current.watchlistSymbols];
+    expect(before).toContain("BTCUSDT");
+
+    await act(async () => {
+      await result.current.removeSymbol("BTCUSDT");
     });
 
-    const body = capturedBody as unknown as { symbol?: string; items?: unknown[] };
-    expect(body.symbol).toBeUndefined(); // removed via items rewrite body format
-    expect(body.items).toBeInstanceOf(Array);
+    expect(result.current.watchlistSymbols).toEqual(before);
+    expect(result.current.error).toBe("Failed to remove symbol from watchlist");
   });
 
   it("should sort and filter watchlist items correctly", async () => {

@@ -1,9 +1,9 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { getApiUrl } from "@/lib/api";
+import api from "@/lib/api";
 import { ChevronDown, Search, X } from "lucide-react";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 interface SymbolSearchResult {
@@ -75,21 +75,24 @@ const SymbolSearchModal = memo(function SymbolSearchModal({
     "NSE_COM",
   ];
 
+  // Only the newest search may update results: a slow response for an older query/filter
+  // must not overwrite newer results.
+  const searchSeqRef = useRef(0);
+
   const searchSymbols = useCallback(async () => {
+    const seq = ++searchSeqRef.current;
     try {
       setLoading(true);
       setError(null);
 
-      let queryParams = `query=${encodeURIComponent(
-        searchQuery
-      )}&vendor=${accountType}`;
-      if (selectedExchange !== "ALL")
-        queryParams += `&exchange=${selectedExchange}`;
-      if (selectedSegment !== "ALL")
-        queryParams += `&segment=${encodeURIComponent(selectedSegment)}`;
+      const params: Record<string, string> = { query: searchQuery, vendor: accountType };
+      if (selectedExchange !== "ALL") params.exchange = selectedExchange;
+      if (selectedSegment !== "ALL") params.segment = selectedSegment;
 
-      const response = await fetch(getApiUrl(`/api/search/symbols?${queryParams}`));
-      const data = await response.json();
+      // Via the shared api client so the request is authenticated (with token refresh);
+      // the search endpoint requires auth.
+      const { data } = await api.get("/search/symbols", { params });
+      if (seq !== searchSeqRef.current) return;
       if (data.success) {
         setSearchResults(data.results);
       } else {
@@ -97,11 +100,12 @@ const SymbolSearchModal = memo(function SymbolSearchModal({
         setSearchResults([]);
       }
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       console.error("Error searching symbols:", err);
       setError("Failed to search symbols");
       setSearchResults([]);
     } finally {
-      setLoading(false);
+      if (seq === searchSeqRef.current) setLoading(false);
     }
   }, [accountType, searchQuery, selectedExchange, selectedSegment]);
 
