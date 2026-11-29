@@ -45,7 +45,7 @@ function isEncrypted(val: string): boolean {
 }
 
 // Auto-encrypt sensitive fields before save
-appConfigSchema.pre("save", function (next) {
+appConfigSchema.pre("save", function () {
   if (this.sensitive && this.value && typeof this.value === "object") {
     for (const field of SENSITIVE_FIELDS) {
       if (this.value[field] && !isEncrypted(this.value[field])) {
@@ -54,7 +54,6 @@ appConfigSchema.pre("save", function (next) {
       }
     }
   }
-  next();
 });
 
 const AppConfig = mongoose.model<IAppConfig>("AppConfig", appConfigSchema);

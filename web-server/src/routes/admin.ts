@@ -115,7 +115,7 @@ adminRouter.patch('/users/:userId/role', requireAuth, requireAdmin, async (req: 
     const user = await User.findByIdAndUpdate(
       userId,
       { role },
-      { new: true }
+      { returnDocument: "after" }
     ).select('email name role');
 
     if (!user) {

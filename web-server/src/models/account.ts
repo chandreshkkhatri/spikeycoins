@@ -83,36 +83,39 @@ accountSchema.index(
   { unique: true }
 );
 
-// Pre-save middleware: encrypt apiKey and apiSecret before saving
-accountSchema.pre('save', function (next: any) {
+// Pre-save middleware: encrypt apiKey and apiSecret before saving.
+// (No `next` parameter: Mongoose 9 removed callback-style pre middleware.)
+accountSchema.pre('save', function () {
   if (this.isModified('apiKey') && this.apiKey && !this.apiKey.includes(':')) {
     this.apiKey = encrypt(this.apiKey);
   }
   if (this.isModified('apiSecret') && this.apiSecret && !this.apiSecret.includes(':')) {
     this.apiSecret = encrypt(this.apiSecret);
   }
-  next();
 });
 
-// Pre-update middleware: encrypt apiKey and apiSecret for findOneAndUpdate/updateOne
-accountSchema.pre('findOneAndUpdate', function (next: any) {
-  const update = this.getUpdate() as any;
-  if (update.$set) {
-    if (update.$set.apiKey && !update.$set.apiKey.includes(':')) {
-      update.$set.apiKey = encrypt(update.$set.apiKey);
-    }
-    if (update.$set.apiSecret && !update.$set.apiSecret.includes(':')) {
-      update.$set.apiSecret = encrypt(update.$set.apiSecret);
-    }
-  } else {
-    if (update.apiKey && !update.apiKey.includes(':')) {
-      update.apiKey = encrypt(update.apiKey);
-    }
-    if (update.apiSecret && !update.apiSecret.includes(':')) {
-      update.apiSecret = encrypt(update.apiSecret);
+const CREDENTIAL_FIELDS = ['apiKey', 'apiSecret'] as const;
+
+/** Encrypt plaintext credential fields of an update object in place. */
+function encryptCredentialFields(target: Record<string, unknown> | undefined): void {
+  if (!target) return;
+  for (const field of CREDENTIAL_FIELDS) {
+    const value = target[field];
+    if (typeof value === 'string' && value && !value.includes(':')) {
+      target[field] = encrypt(value);
     }
   }
-  next();
+}
+
+// Pre-update middleware: encrypt apiKey and apiSecret in updates.
+// Both top-level fields and `$set` are handled. The old hook took the `$set` branch whenever
+// `$set` existed, and the timestamps plugin always adds `$set: { updatedAt }` first, so a
+// top-level `{ apiSecret }` update (as sent by updateAccount) was stored in PLAINTEXT.
+accountSchema.pre(['findOneAndUpdate', 'updateOne', 'updateMany'], function () {
+  const update = this.getUpdate() as Record<string, unknown> | null;
+  if (!update) return;
+  encryptCredentialFields(update);
+  encryptCredentialFields(update.$set as Record<string, unknown> | undefined);
 });
 
 // Post-retrieval middleware: decrypt apiKey and apiSecret after finding
@@ -234,7 +237,7 @@ export const updateAccount = async (
     const account = await Account.findByIdAndUpdate(
       accountId,
       { ...updates, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: "after" }
     );
     return account ? account.toObject() : null;
   } catch (error) {
@@ -249,7 +252,7 @@ export const deleteAccount = async (accountId: string): Promise<boolean> => {
     const result = await Account.findByIdAndUpdate(
       accountId,
       { isActive: false, updatedAt: new Date() },
-      { new: true }
+      { returnDocument: "after" }
     );
     return !!result;
   } catch (error) {

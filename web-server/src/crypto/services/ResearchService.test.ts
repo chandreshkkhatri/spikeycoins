@@ -153,7 +153,7 @@ describe("research publication paths", () => {
     expect(mocks.update).toHaveBeenCalledWith({ _id: 'old', revision: { $exists: false } }, expect.objectContaining({
       $set: expect.objectContaining({ isPublishable: false, inputSnapshot: expect.objectContaining({ priceChange: 30 }) }),
       $push: { inputSnapshotHistory: expect.objectContaining({ priceChange: 30 }) },
-    }), { runValidators: true, new: true });
+    }), { runValidators: true, returnDocument: "after" });
     const update = mocks.update.mock.calls.find(call => call[1].$push)![1];
     expect(update.$set.inputSnapshot).toEqual(update.$push.inputSnapshotHistory);
     expect(update.$set.inputSnapshotHistory).toBeUndefined();
