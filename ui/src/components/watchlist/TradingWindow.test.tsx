@@ -390,7 +390,9 @@ describe("TradingWindow", () => {
 
     await waitFor(() => {
       expect(quantityInput.value).toBe("");
-      expect(priceInput.value).toBe("20000");
+      // Reset uses currentPrice.toFixed(<tick decimals>) with tick 0.01. user-event < 14.6.13
+      // reported a stale UI value ("20000") here instead of the DOM value.
+      expect(priceInput.value).toBe("20000.00");
       expect(stopLossInput.value).toBe("");
       expect(takeProfitInput.value).toBe("");
     });
