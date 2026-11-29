@@ -200,6 +200,17 @@ router.post(
           });
         }
 
+        // Fail closed (TA-012): attached SL/TP are only implemented for futures. They used to
+        // be silently dropped here while the response reported success, so the user believed
+        // the position was protected.
+        if (orderParams.stopLoss || orderParams.takeProfit) {
+          return res.status(400).json({
+            error:
+              "Stop loss / take profit orders are not supported for Binance spot accounts yet. " +
+              "The order was not placed.",
+          });
+        }
+
         const cleanSpotOrder: any = {
           symbol,
           side,
