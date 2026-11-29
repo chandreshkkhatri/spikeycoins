@@ -1,5 +1,5 @@
 import axios from "axios";
-import HistoricalDataCache from "../../models/historical-data-cache";
+import { BinanceKline, readCoveredCandles, saveClosedKlines } from "../../lib/candle-cache";
 
 export const SUPPORTED_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 export const SUPPORTED_INTERVALS = ["15m", "1h", "4h", "1d"];
@@ -61,20 +61,17 @@ export async function fetchCandles(
   startTime: number,
   limit: number = 300
 ): Promise<ICandle[]> {
-  const marketType = "usdm";
+  const cacheKey = { symbol, interval, marketType: "usdm" };
+  const intervalMs = INTERVAL_MS[interval] || 60 * 1000;
 
-  // Try cache first
-  const cachedCandles = await HistoricalDataCache.find({
-    symbol,
-    interval,
-    marketType,
-    timestamp: { $gte: startTime },
-  })
-    .sort({ timestamp: 1 })
-    .limit(limit)
-    .lean();
+  // Try cache first: only a complete, contiguous run of closed candles counts (TA-043)
+  const cachedCandles = await readCoveredCandles(cacheKey, {
+    startTime,
+    endTime: startTime + limit * intervalMs,
+    limit,
+  }).catch(() => null);
 
-  if (cachedCandles.length >= limit) {
+  if (cachedCandles) {
     return cachedCandles.map((c) => ({
       open: c.open,
       high: c.high,
@@ -86,9 +83,9 @@ export async function fetchCandles(
   }
 
   const candles: ICandle[] = [];
+  const rawKlines: BinanceKline[] = [];
   let currentStartTime = startTime;
   let remaining = limit;
-  const intervalMs = INTERVAL_MS[interval] || 60 * 1000;
 
   try {
     while (remaining > 0) {
@@ -97,6 +94,7 @@ export async function fetchCandles(
       const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&startTime=${currentStartTime}&endTime=${endTime}&limit=${chunkLimit}`;
 
       const response = await axios.get(url);
+      rawKlines.push(...(response.data as BinanceKline[]));
       const chunkCandles = response.data.map((k: unknown[]) => {
         const arr = k as [number, string, string, string, string, string];
         return {
@@ -116,20 +114,8 @@ export async function fetchCandles(
       currentStartTime = chunkCandles[chunkCandles.length - 1].timestamp + intervalMs;
     }
 
-    if (candles.length > 0) {
-      const candlesToInsert = candles.map((c) => ({
-        symbol,
-        interval,
-        marketType,
-        timestamp: c.timestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-      }));
-      HistoricalDataCache.insertMany(candlesToInsert, { ordered: false }).catch(() => {});
-    }
+    // Closed candles only, upserted (a replay window can reach the still-open candle)
+    saveClosedKlines(cacheKey, rawKlines).catch(() => {});
   } catch (err: unknown) {
     console.error(`[fetchCandles] Error fetching ${interval} candles from Binance:`, err);
   }

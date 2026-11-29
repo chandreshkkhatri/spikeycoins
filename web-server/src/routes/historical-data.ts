@@ -2,7 +2,7 @@ import { Router, Response } from "express";
 import { getAccountById } from "../models/account";
 import { demoAccountService } from "../lib/demo-account-service";
 import axios, { AxiosRequestConfig } from "axios";
-import HistoricalDataCache from "../models/historical-data-cache";
+import { BinanceKline, readCoveredCandles, saveClosedKlines } from "../lib/candle-cache";
 import { optionalAuth, AuthenticatedRequest } from "../lib/auth-middleware";
 import { asyncHandler } from "../lib/async-handler";
 import { BrokerFactory } from "../lib/broker-factory";
@@ -139,87 +139,38 @@ router.get(
       const startTime = fromDate ? new Date(fromDate as string).getTime() : 0;
       const endTime = toDate ? new Date(toDate as string).getTime() : Date.now();
 
-      // Query for existing cached candles in the requested range
-      let cachedCandles: any[] = [];
+      // Testnet candles must never mix with mainnet ones (TA-052)
+      const cacheKey = {
+        symbol: symbolUpper,
+        interval: binanceInterval,
+        marketType: isTestnet ? `${tradingSegment}-testnet` : tradingSegment,
+      };
+
+      // Serve from cache only when it provably covers the request (closed, contiguous,
+      // edges covered). Anything touching the live candle goes to Binance (TA-043/044).
       try {
-        cachedCandles = await HistoricalDataCache.find({
-          symbol: symbolUpper,
-          interval: binanceInterval,
-          marketType: tradingSegment,
-          timestamp: { $gte: startTime, $lte: endTime },
-        })
-          .sort({ timestamp: 1 })
-          .lean();
-
-        if (cachedCandles.length > 0) {
-          console.log(
-            `Found ${cachedCandles.length} cached candles for ${symbolUpper} ${binanceInterval}`
-          );
-        }
-      } catch (cacheErr) {
-        console.warn("Cache lookup failed:", cacheErr);
-      }
-
-      // Convert cached candles to response format
-      const cachedData = cachedCandles.map((c) => ({
-        date: new Date(c.timestamp).toISOString(),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-      }));
-
-      // Helper to parse interval to milliseconds for gap detection
-      const parseIntervalMs = (int: string): number => {
-        const match = int.match(/^(\d+)([mhHdwM])$/);
-        if (!match) return 0;
-        const val = parseInt(match[1], 10);
-        const unit = match[2];
-        switch (unit) {
-          case "m": return val * 60 * 1000;
-          case "h":
-          case "H": return val * 60 * 60 * 1000;
-          case "d": return val * 24 * 60 * 60 * 1000;
-          case "w": return val * 7 * 24 * 60 * 60 * 1000;
-          case "M": return val * 30 * 24 * 60 * 60 * 1000;
-          default: return 0;
-        }
-      };
-
-      // Check for gaps in cached data
-      const hasGaps = (candles: any[], intervalMs: number): boolean => {
-        if (candles.length < 2 || intervalMs === 0) return false;
-        // Allow 10% tolerance for interval variations
-        const maxAllowedGap = intervalMs * 1.5;
-        for (let i = 1; i < candles.length; i++) {
-          const gap = candles[i].timestamp - candles[i - 1].timestamp;
-          if (gap > maxAllowedGap) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      const intervalMs = parseIntervalMs(binanceInterval);
-      const cacheHasGaps = hasGaps(cachedCandles, intervalMs);
-
-      // If we have cached data and it seems complete (no gaps), return it
-      if (cachedCandles.length > 0 && !cacheHasGaps) {
-        // Check if we need to fetch more recent data (endTime is close to now)
-        const latestCachedTime =
-          cachedCandles[cachedCandles.length - 1].timestamp;
-        const fiveMinutesAgo = Date.now() - 5 * 60 * 1000;
-
-        // If latest cached candle is recent enough, return cached data
-        if (latestCachedTime >= fiveMinutesAgo || endTime < fiveMinutesAgo) {
+        const cachedCandles = await readCoveredCandles(cacheKey, {
+          startTime: fromDate ? startTime : undefined,
+          endTime,
+          limit: 1000,
+        });
+        if (cachedCandles) {
           return res.json({
             success: true,
-            data: cachedData,
+            data: cachedCandles.map((c) => ({
+              date: new Date(c.timestamp).toISOString(),
+              open: c.open,
+              high: c.high,
+              low: c.low,
+              close: c.close,
+              volume: c.volume,
+            })),
             accountType: "binance",
             cached: true,
           });
         }
+      } catch (cacheErr) {
+        console.warn("Cache lookup failed:", cacheErr);
       }
 
       try {
@@ -264,28 +215,10 @@ router.get(
           volume: parseFloat(candle[5]),
         }));
 
-        // Save individual candles to cache - use insertMany with ordered:false to ignore duplicates
-        const candlesToInsert = response.data.map((candle: any[]) => ({
-          symbol: symbolUpper,
-          interval: binanceInterval,
-          marketType: tradingSegment,
-          timestamp: candle[0], // openTime in ms
-          open: parseFloat(candle[1]),
-          high: parseFloat(candle[2]),
-          low: parseFloat(candle[3]),
-          close: parseFloat(candle[4]),
-          volume: parseFloat(candle[5]),
-        }));
-
-        // Insert candles, ignoring duplicates (ordered: false continues on error)
-        HistoricalDataCache.insertMany(candlesToInsert, { ordered: false }).catch(
-          (err) => {
-            // Ignore duplicate key errors (code 11000), log others
-            if (err.code !== 11000 && !err.message?.includes("duplicate key")) {
-              console.warn("Cache save failed:", err.message);
-            }
-          }
-        );
+        // Cache closed candles only (upsert, so earlier frozen rows are corrected)
+        saveClosedKlines(cacheKey, response.data as BinanceKline[]).catch((err) => {
+          console.warn("Cache save failed:", err instanceof Error ? err.message : err);
+        });
 
         return res.json({
           success: true,
