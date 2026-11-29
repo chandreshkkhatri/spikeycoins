@@ -39,7 +39,7 @@ The project is organized as a monorepo with two main components:
 ## 📋 Prerequisites
 
 Before running the project, ensure you have the following installed:
-- [Node.js](https://nodejs.org/) (v18 or higher)
+- [Node.js](https://nodejs.org/) 24 LTS (see `.nvmrc`; `nvm use` picks it up)
 - [MongoDB](https://www.mongodb.com/) (Local instance or Atlas URI)
 
 ## 🚀 Getting Started

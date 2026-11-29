@@ -15,7 +15,7 @@ Express backend for the Spikey Coins trading platform.
 
 ### Prerequisites
 
-- Node.js >= 18.0.0
+- Node.js >= 24 (LTS; see the repo-root `.nvmrc`)
 - MongoDB (local or remote)
 - Trading account credentials (Kite/Upstox/Binance)
 
