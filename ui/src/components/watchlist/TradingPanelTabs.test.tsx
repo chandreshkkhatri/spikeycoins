@@ -142,4 +142,54 @@ describe("TradingPanelTabs position actions", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByText("Order History (1)")).toBeInTheDocument();
   });
+
+  // TA-033: one failure must not stop the remaining closes, and the outcome must be reported
+  it("Close All keeps going after a failure and reports what closed", async () => {
+    const user = userEvent.setup();
+    tradingData.positions = [
+      longPosition({ id: "BTCUSDT", symbol: "BTCUSDT" }),
+      longPosition({ id: "ETHUSDT", symbol: "ETHUSDT" }),
+      longPosition({ id: "SOLUSDT", symbol: "SOLUSDT" }),
+    ];
+    post.mockImplementation((async (_url: string, body: { symbol: string }) => {
+      if (body.symbol === "ETHUSDT") throw { response: { data: { error: "Margin is insufficient" } } };
+      return { data: { success: true } };
+    }) as unknown as typeof api.post);
+    renderWithProviders(<TradingPanelTabs selectedAccount={account} />);
+
+    await user.click(screen.getByRole("button", { name: "Close All" }));
+
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+    expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/Closed 2 of 3 positions/));
+    expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/Failed: ETHUSDT \(Margin is insufficient\)/));
+  });
+
+  // TA-031: cancelling must be confirmed and can't be fired twice while in flight
+  it("confirms a cancel and blocks a second click while it is pending", async () => {
+    const user = userEvent.setup();
+    tradingData.positions = [];
+    tradingData.orders = [{
+      id: "ord-1", symbol: "BTCUSDT", price: 100, orderType: "LIMIT", transactionType: "BUY",
+      quantity: 1, status: "NEW", filledQuantity: 0,
+    }];
+    let release!: () => void;
+    const del = vi.spyOn(api, "delete").mockImplementation((() =>
+      new Promise((resolve) => { release = () => resolve({ data: { success: true } }); })) as unknown as typeof api.delete);
+    renderWithProviders(<TradingPanelTabs selectedAccount={account} />);
+    await user.click(screen.getByRole("tab", { name: /orders/i }));
+
+    const cancel = await screen.findByRole("button", { name: "Cancel BTCUSDT order" });
+    await user.click(cancel);
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/Cancel this BTCUSDT order/));
+    expect(cancel).toBeDisabled();
+    await user.click(cancel);
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(del.mock.calls[0][0]).toBe("/orders/ord-1");
+
+    release();
+    // The forced refresh re-renders the table, so query the button again
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Cancel BTCUSDT order" })).not.toBeDisabled()
+    );
+  });
 });

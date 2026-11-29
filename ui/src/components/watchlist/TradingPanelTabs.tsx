@@ -147,6 +147,8 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   );
   const [activePriceInput, setActivePriceInput] = useState<string | null>(null);
   const [closingPosition, setClosingPosition] = useState<string | null>(null);
+  // Order currently being cancelled (blocks double clicks and shows progress; TA-031)
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
   // Refs for price inputs to refocus after order book price is applied
   const priceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -592,8 +594,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   }, [fetchData, refreshTrigger, activeTab]);
 
   const handleCancelOrder = async (orderId: string, orderSymbol: string) => {
-    if (!selectedAccount) return;
+    if (!selectedAccount || cancellingOrderId) return;
+    if (!orderId) {
+      alert("This order has no id and can't be cancelled from here.");
+      return;
+    }
+    if (!confirm(`Cancel this ${orderSymbol} order?`)) return;
 
+    setCancellingOrderId(orderId);
     try {
       await api.delete(`/orders/${orderId}`, {
         data: {
@@ -609,6 +617,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
         `Failed to cancel order: ${e.response?.data?.details || e.response?.data?.error || e.message || "Unknown error"}`
       );
     } finally {
+      setCancellingOrderId(null);
       // Refresh either way so the list reflects the exchange, not our assumption
       fetchData({ force: true });
     }
@@ -807,31 +816,39 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
     setClosingPosition("all");
 
+    // Try every position and report the outcome per symbol. Stopping at the first failure
+    // left the rest open and didn't say which ones had already closed (TA-033).
+    const closed: string[] = [];
+    const failed: string[] = [];
     try {
-      // Close all positions sequentially
       for (const position of positions) {
         const closeSide = position.side === "LONG" ? "SELL" : "BUY";
-
-        await api.post("/orders/place", {
-          accountId: selectedAccount._id,
-          symbol: position.symbol,
-          side: closeSide,
-          type: "MARKET",
-          quantity: position.quantity,
-          reduceOnly: true,
-        });
+        try {
+          await api.post("/orders/place", {
+            accountId: selectedAccount._id,
+            symbol: position.symbol,
+            side: closeSide,
+            type: "MARKET",
+            quantity: position.quantity,
+            reduceOnly: true,
+          });
+          closed.push(position.symbol);
+        } catch (err: unknown) {
+          console.error(`Failed to close ${position.symbol}:`, err);
+          const e = err as { response?: { data?: { error?: string; details?: string } }; message?: string };
+          failed.push(`${position.symbol} (${e.response?.data?.details || e.response?.data?.error || e.message || "unknown error"})`);
+        }
       }
-
-    } catch (err: any) {
-      console.error("Failed to close all positions:", err);
-      alert(
-        err.response?.data?.error ||
-        err.message ||
-        "Failed to close all positions"
-      );
+      if (failed.length > 0) {
+        alert(
+          `Closed ${closed.length} of ${positions.length} positions.` +
+            (closed.length ? `\nClosed: ${closed.join(", ")}` : "") +
+            `\nFailed: ${failed.join("; ")}`
+        );
+      }
     } finally {
       setClosingPosition(null);
-      // Refresh even on failure: some positions may already be closed
+      // Refresh either way: some positions may have closed
       fetchData({ force: true });
     }
   };
@@ -1284,6 +1301,8 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          aria-label={`Cancel ${order.symbol} order`}
+                          disabled={cancellingOrderId !== null}
                           onClick={() =>
                             handleCancelOrder(order.id, order.symbol)
                           }

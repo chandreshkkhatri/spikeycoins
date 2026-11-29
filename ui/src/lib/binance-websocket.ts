@@ -28,8 +28,17 @@ interface SubscriptionCallback {
 class BinanceWebSocketService {
   private ws: WebSocket | null = null;
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
-  private reconnectDelay = 3000;
+  // Reconnect forever with exponential backoff (capped). Giving up after 5 tries (~15s) froze
+  // prices permanently after any longer outage or laptop sleep (TA-050).
+  private readonly reconnectBaseDelay = 3000;
+  private readonly reconnectMaxDelay = 120_000;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  // A socket can stay open yet deliver nothing (e.g. a retired stream); `!ticker@arr` pushes
+  // about every second, so 60s of silence means the feed is dead and is recycled.
+  private readonly silenceTimeoutMs = 60_000;
+  private watchdogInterval: ReturnType<typeof setInterval> | null = null;
+  private lastMessageAt = 0;
+  private testnet = false;
   private subscribedSymbols: Set<string> = new Set();
   private callbacks: Map<string, SubscriptionCallback[]> = new Map();
   private segment: TradingSegment = "spot";
@@ -64,6 +73,7 @@ class BinanceWebSocketService {
     }
 
     this.segment = segment;
+    this.testnet = testnet;
     this.isConnecting = true;
     this.intentionalDisconnect = false;
 
@@ -82,9 +92,11 @@ class BinanceWebSocketService {
         this.ws.onopen = () => {
           this.isConnecting = false;
           this.reconnectAttempts = 0;
+          this.lastMessageAt = Date.now();
 
           // Start ping interval to keep connection alive
           this.startPingInterval();
+          this.startWatchdog();
 
           // Subscribe to All Market Tickers Stream (!ticker@arr)
           this.subscribeToAllMarketTickers();
@@ -93,6 +105,7 @@ class BinanceWebSocketService {
         };
 
         this.ws.onmessage = (event) => {
+          this.lastMessageAt = Date.now();
           this.handleMessage(event.data);
         };
 
@@ -105,6 +118,7 @@ class BinanceWebSocketService {
         this.ws.onclose = () => {
           this.isConnecting = false;
           this.stopPingInterval();
+          this.stopWatchdog();
           this.handleReconnect();
         };
       } catch (error) {
@@ -245,22 +259,50 @@ class BinanceWebSocketService {
    */
   private handleReconnect() {
     // Don't reconnect if disconnect was intentional
-    if (this.intentionalDisconnect) {
+    if (this.intentionalDisconnect || this.reconnectTimer) {
       return;
     }
 
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      console.error("Max reconnection attempts reached. Giving up.");
-      return;
-    }
-
+    const delay = Math.min(
+      this.reconnectBaseDelay * 2 ** this.reconnectAttempts,
+      this.reconnectMaxDelay,
+    );
     this.reconnectAttempts++;
 
-    setTimeout(() => {
-      if (!this.intentionalDisconnect) {
-        this.connect(this.segment);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.intentionalDisconnect) return;
+      this.ws = null;
+      // A failed attempt fires onclose again, which schedules the next one
+      this.connect(this.segment, this.testnet).catch(() => {});
+    }, delay);
+  }
+
+  /** Recycle a socket that is open but silent, so the reconnect logic can take over. */
+  private startWatchdog() {
+    this.stopWatchdog();
+    this.watchdogInterval = setInterval(() => {
+      if (
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN &&
+        Date.now() - this.lastMessageAt > this.silenceTimeoutMs
+      ) {
+        console.warn("Binance WebSocket silent for 60s; reconnecting");
+        this.ws.close();
       }
-    }, this.reconnectDelay);
+    }, 15_000);
+  }
+
+  private stopWatchdog() {
+    if (this.watchdogInterval) {
+      clearInterval(this.watchdogInterval);
+      this.watchdogInterval = null;
+    }
+  }
+
+  /** Time of the last message received (ms), or 0 if none yet. Useful for staleness UI. */
+  getLastMessageAt(): number {
+    return this.lastMessageAt;
   }
 
   /**
@@ -313,6 +355,11 @@ class BinanceWebSocketService {
    */
   disconnect() {
     this.intentionalDisconnect = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopWatchdog();
 
     if (this.ws) {
       this.stopPingInterval();
