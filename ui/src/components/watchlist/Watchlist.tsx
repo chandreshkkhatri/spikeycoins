@@ -10,9 +10,11 @@ import WatchlistItemRow from "./WatchlistItemRow";
 import WatchlistContextMenu from "./WatchlistContextMenu";
 import { type WatchlistItem, type WatchlistProps } from "./watchlist-types";
 import { useWatchlist } from "./useWatchlist";
+import { MD_BREAKPOINT_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 
 const Watchlist = memo(function Watchlist(props: WatchlistProps) {
   const { accounts = [], selectedAccount, marketType = "binance-futures" } = props;
+  const isDesktop = useMediaQuery(MD_BREAKPOINT_QUERY);
 
   const {
     watchlistItems,
@@ -409,21 +411,28 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
     </div>
   );
 
+  // Mount exactly one TradingWindow, in the layout that is actually visible. Rendering one in
+  // each layout and hiding the other with CSS doubled every poller, WebSocket, chart fetch and
+  // form state (TA-023). `null` = viewport not known yet (SSR/hydration): mount neither.
+  const renderTradingWindow = () => (
+    <TradingWindow
+      symbol={selectedSymbol}
+      currentPrice={currentPrice}
+      accounts={accounts}
+      selectedAccount={selectedAccount}
+      marketType={marketType?.includes("spot") ? "spot" : "futures"}
+      onOrderPlaced={handleOrderPlaced}
+      onSymbolSelect={setSelectedSymbol}
+    />
+  );
+
   return (
     <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
       {/* Desktop View */}
       <div className="hidden h-full md:grid md:grid-cols-[320px_1fr]">
         {renderWatchlistContent()}
         <div className="h-full overflow-hidden bg-background">
-          <TradingWindow
-            symbol={selectedSymbol}
-            currentPrice={currentPrice}
-            accounts={accounts}
-            selectedAccount={selectedAccount}
-            marketType={marketType?.includes("spot") ? "spot" : "futures"}
-            onOrderPlaced={handleOrderPlaced}
-            onSymbolSelect={setSelectedSymbol}
-          />
+          {isDesktop === true && renderTradingWindow()}
         </div>
       </div>
 
@@ -466,15 +475,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
 
         {/* Trading Window */}
         <div className="flex-1 overflow-hidden bg-background">
-          <TradingWindow
-            symbol={selectedSymbol}
-            currentPrice={currentPrice}
-            accounts={accounts}
-            selectedAccount={selectedAccount}
-            marketType={marketType?.includes("spot") ? "spot" : "futures"}
-            onOrderPlaced={handleOrderPlaced}
-            onSymbolSelect={setSelectedSymbol}
-          />
+          {isDesktop === false && renderTradingWindow()}
         </div>
       </div>
 
