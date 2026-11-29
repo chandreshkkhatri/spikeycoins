@@ -101,3 +101,22 @@ describe("GET /api/historical-data cache (TA-043 / TA-044)", () => {
     expect(body.data).toHaveLength(1000);
   });
 });
+
+describe("Upstox interval/date mapping (TA-064)", () => {
+  it("treats 1M as a month and 1m as a minute", async () => {
+    const { mapUpstoxInterval } = await import("./historical-data");
+    expect(mapUpstoxInterval("1M")).toEqual({ upstoxInterval: "month", intervalMismatch: false });
+    expect(mapUpstoxInterval("1m")).toEqual({ upstoxInterval: "1minute", intervalMismatch: false });
+    expect(mapUpstoxInterval("1w")).toEqual({ upstoxInterval: "week", intervalMismatch: false });
+    expect(mapUpstoxInterval("4h")).toEqual({ upstoxInterval: "day", intervalMismatch: true });
+    expect(mapUpstoxInterval("15m")).toEqual({ upstoxInterval: "1minute", intervalMismatch: true });
+  });
+
+  it("converts ISO timestamps to the YYYY-MM-DD the Upstox URL expects", async () => {
+    const { toUpstoxDate } = await import("./historical-data");
+    expect(toUpstoxDate("2026-11-29T09:15:30.000Z")).toBe("2026-11-29");
+    expect(toUpstoxDate("2026-11-29")).toBe("2026-11-29");
+    expect(toUpstoxDate("not a date")).toBeUndefined();
+    expect(toUpstoxDate(undefined)).toBeUndefined();
+  });
+});

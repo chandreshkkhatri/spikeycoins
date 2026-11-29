@@ -10,6 +10,36 @@ import { UpstoxCandle } from "../lib/upstox-types";
 
 const router: Router = Router();
 
+/**
+ * Map a chart interval to an Upstox v2 historical interval (1minute, 30minute, day, week,
+ * month), using the closest *lower* granularity when there's no exact match.
+ * Case matters: "1M" is a month and "1m" a minute. Lower-casing first sent monthly charts
+ * 1-minute candles (TA-064).
+ */
+export function mapUpstoxInterval(interval: string): { upstoxInterval: string; intervalMismatch: boolean } {
+  if (interval === "1M" || interval.toLowerCase() === "month") {
+    return { upstoxInterval: "month", intervalMismatch: false };
+  }
+  const i = interval.toLowerCase();
+  if (i === "1m" || i === "1minute") return { upstoxInterval: "1minute", intervalMismatch: false };
+  if (i === "5m" || i === "15m") return { upstoxInterval: "1minute", intervalMismatch: true };
+  if (i === "30m" || i === "30minute") return { upstoxInterval: "30minute", intervalMismatch: false };
+  if (i === "1h" || i === "2h" || i === "60m") return { upstoxInterval: "30minute", intervalMismatch: true };
+  if (i === "4h" || i === "6h" || i === "8h" || i === "12h") return { upstoxInterval: "day", intervalMismatch: true };
+  if (i === "1d" || i === "day") return { upstoxInterval: "day", intervalMismatch: false };
+  if (i === "3d") return { upstoxInterval: "day", intervalMismatch: true };
+  if (i === "1w" || i === "week") return { upstoxInterval: "week", intervalMismatch: false };
+  return { upstoxInterval: "day", intervalMismatch: true };
+}
+
+/** ISO date/time → Upstox `YYYY-MM-DD`; undefined for missing or invalid input. */
+export function toUpstoxDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString().split("T")[0];
+}
+
 // Helper function for retrying requests
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fetchWithRetry = async (
@@ -386,62 +416,21 @@ router.get(
       // Upstox only supports: 1minute, 30minute, day, week, month
       // Strategy: Use the closest LOWER interval to avoid data loss
       // Note: Frontend may receive more granular data than requested
-      const intervalStr = (interval as string).toLowerCase();
-      let upstoxInterval: string;
-      let intervalMismatch = false;
-
-      if (intervalStr === "1m" || intervalStr === "1minute") {
-        upstoxInterval = "1minute";
-      } else if (
-        intervalStr === "5m" ||
-        intervalStr === "15m"
-      ) {
-        // Use 1minute for sub-30m intervals (more granular than requested)
-        upstoxInterval = "1minute";
-        intervalMismatch = true;
-      } else if (intervalStr === "30m" || intervalStr === "30minute") {
-        upstoxInterval = "30minute";
-      } else if (
-        intervalStr === "1h" ||
-        intervalStr === "2h" ||
-        intervalStr === "60m"
-      ) {
-        // Use 30minute for hourly intervals (closest lower interval)
-        upstoxInterval = "30minute";
-        intervalMismatch = true;
-      } else if (
-        intervalStr === "4h" ||
-        intervalStr === "6h" ||
-        intervalStr === "8h" ||
-        intervalStr === "12h"
-      ) {
-        // For multi-hour intervals, day is often more practical than many 30m candles
-        // but 30minute gives more precision - use day for 4h+ as compromise
-        upstoxInterval = "day";
-        intervalMismatch = true;
-      } else if (intervalStr === "1d" || intervalStr === "day") {
-        upstoxInterval = "day";
-      } else if (intervalStr === "3d") {
-        upstoxInterval = "day";
-        intervalMismatch = true;
-      } else if (intervalStr === "1w" || intervalStr === "week") {
-        upstoxInterval = "week";
-      } else if (
-        intervalStr === "1m" ||
-        intervalStr.toLowerCase() === "month"
-      ) {
-        upstoxInterval = "month";
-      } else {
-        upstoxInterval = "day"; // default fallback
-        intervalMismatch = true;
-      }
+      const { upstoxInterval, intervalMismatch } = mapUpstoxInterval(interval as string);
 
       const upstoxClient = BrokerFactory.getUpstoxClient(account);
+      // The Upstox historical API takes YYYY-MM-DD path segments; the chart sends full ISO
+      // timestamps for history paging, which produced invalid URLs (TA-064).
+      const upstoxTo = toUpstoxDate(toDate as string | undefined) ?? toUpstoxDate(new Date().toISOString())!;
+      const upstoxFrom = toUpstoxDate(fromDate as string | undefined);
+      if ((toDate && !toUpstoxDate(toDate as string)) || (fromDate && !upstoxFrom)) {
+        return res.status(400).json({ error: "Invalid fromDate/toDate" });
+      }
       const rawCandles = await upstoxClient.getHistoricalData(
         resolvedInstrumentToken,
         upstoxInterval,
-        (toDate as string) || new Date().toISOString().split("T")[0],
-        fromDate as string,
+        upstoxTo,
+        upstoxFrom,
       );
 
       // Transform Upstox candle format to standard format
