@@ -408,4 +408,39 @@ describe("useWatchlist account scoping and subscriptions", () => {
     rerender({ selectedAccount: mockUpstoxAccount, accounts: mockAccounts, marketType: "upstox-equity" });
     await waitFor(() => expect(ws.disconnect).toHaveBeenCalledTimes(1));
   });
+
+  // TA-024: account switch clears the old list at once; a watchlist switch keeps it while loading
+  it("clears another account's list immediately, but keeps the list during a watchlist switch", async () => {
+    const held: Array<() => void> = [];
+    server.use(
+      http.get("*/api/watchlist/symbols", async ({ request }) => {
+        const url = new URL(request.url);
+        const id = url.searchParams.get("watchlistId");
+        if (url.searchParams.get("accountId") === "acc-upstox" || id === "slow-list") {
+          await new Promise<void>((r) => { held.push(r); });
+        }
+        return HttpResponse.json({
+          success: true, symbols: id ? ["XRPUSDT"] : ["RELIANCE"], items: [],
+          watchlistId: id || "u-default", watchlistName: "W", watchlists: [],
+        });
+      })
+    );
+    const { result, rerender } = render({ selectedAccount: mockBinanceAccount, accounts: mockAccounts, marketType: "binance-futures" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const binanceList = [...result.current.watchlistSymbols];
+    expect(binanceList.length).toBeGreaterThan(0);
+
+    act(() => result.current.switchWatchlist("slow-list", "Slow"));
+    await waitFor(() => expect(held.length).toBe(1));
+    expect(result.current.loading).toBe(true);
+    expect(result.current.watchlistSymbols).toEqual(binanceList); // kept while loading
+    await act(async () => { held.splice(0).forEach((r) => r()); });
+    await waitFor(() => expect(result.current.watchlistSymbols).toEqual(["XRPUSDT"]));
+
+    rerender({ selectedAccount: mockUpstoxAccount, accounts: mockAccounts, marketType: "upstox-equity" });
+    await waitFor(() => expect(held.length).toBe(1));
+    expect(result.current.watchlistSymbols).toEqual([]); // cleared at once
+    await act(async () => { held.splice(0).forEach((r) => r()); });
+    await waitFor(() => expect(result.current.watchlistSymbols).toEqual(["RELIANCE"]));
+  });
 });

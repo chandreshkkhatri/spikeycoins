@@ -66,10 +66,13 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
     selectedAccount?.accountType === "binance" &&
     watchlists.find((w) => w.id === currentWatchlistId)?.isSystem;
 
-  if (loading) {
+  // Full skeleton only when there is nothing to show yet. Later loads (e.g. switching
+  // watchlists) keep the layout, and so the TradingWindow with its form, chart and sockets,
+  // mounted; a progress bar shows instead (TA-024). The skeleton now renders on mobile too.
+  if (loading && watchlistItems.length === 0) {
     return (
       <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
-        <div className="hidden h-full md:grid md:grid-cols-[320px_1fr]">
+        <div className="grid h-full grid-cols-1 md:grid-cols-[320px_1fr]">
           <div className="h-full flex flex-col border-r border-border bg-card overflow-hidden">
             {/* Skeleton Header */}
             <div className="flex items-center justify-between border-b border-border bg-muted/30 p-3">
@@ -112,7 +115,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
               ))}
             </div>
           </div>
-          <div className="h-full overflow-hidden bg-background flex items-center justify-center">
+          <div className="hidden h-full overflow-hidden bg-background md:flex items-center justify-center">
             <div className="flex flex-col items-center gap-4">
               <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
               <p className="text-sm text-muted-foreground">
@@ -169,6 +172,13 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
       ref={isSearchOpen ? searchContainerRef : null}
       className="h-full flex flex-col border-r border-border bg-card overflow-hidden"
     >
+      {loading && (
+        <div
+          role="status"
+          aria-label="Loading watchlist"
+          className="h-0.5 w-full animate-pulse bg-primary/60"
+        />
+      )}
       <div className="flex items-center justify-between border-b border-border bg-muted/30 p-3 h-[50px]">
         {isSearchOpen ? (
           <div

@@ -206,6 +206,8 @@ export function useWatchlist({
   // Every symbol gets the same handler, including symbols added later (TA-022), and the
   // set is released when the list changes, so callbacks no longer pile up (TA-027).
   const binanceSubscriptionsRef = useRef<Set<string>>(new Set());
+  // Account whose list is currently shown; another account's symbols are cleared on switch
+  const listAccountIdRef = useRef<string | null>(null);
   const onBinancePrice = useCallback(
     (priceUpdate: { symbol?: string }) => {
       if (priceUpdate.symbol) {
@@ -261,6 +263,14 @@ export function useWatchlist({
       try {
         setLoading(true);
         setError(null);
+        // Never show the previous account's list while the new one loads. (Switching between
+        // watchlists of the same account keeps the old list visible until the new one arrives.)
+        if (listAccountIdRef.current !== selectedAccount._id) {
+          listAccountIdRef.current = selectedAccount._id;
+          setWatchlistItems([]);
+          setWatchlistSymbols([]);
+          setWatchlistItemsData([]);
+        }
 
         const isSystemRequest = requestedWatchlistId?.startsWith("system-") ?? false;
 
