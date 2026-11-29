@@ -241,6 +241,14 @@ Every regression test above was mutation-checked: it fails when its fix is rever
 | `mongoose` | 8.24.1 → 8.24.11 | Patch within 8.x. |
 | test tooling: `@playwright/test`, `@testing-library/*`, `@vitejs/plugin-react`, `postcss`, `autoprefixer`, `tailwind-merge`, `protobufjs` (ui 8.x) | minor | |
 
+**Status 2026-11-29:** the "safe within current majors" tier is done.
+- UI: `pnpm update` (Radix, axios 1.21, lightweight-charts 5.3, protobufjs 8.8, testing tools, eslint 9.39, TS 5.9.3, vitest 3.2.7), then Next 16.4.6 + React 19.3.1 + eslint-config-next 16.4.6.
+- Backend: `pnpm update` (axios, ws, mongoose 8.24.11, express 4.22.3, morgan, compression, node-cron, upstox-js-sdk 2.32, @google/genai 2.32).
+- Each step passed type-check, tests and the production build (`next build` / `tsc`).
+- Lint error counts are unchanged. eslint-config-next 16.4 adds 10 warnings (`@next/next/no-location-assign-relative-destination`) on existing code.
+- After the Next bump, delete the git-ignored `.next/dev` once: stale route types written by the old dev server break type-check.
+- Node is still v23.11 (EOL); moving to an active LTS is pending.
+
 ### Major upgrades: each needs its own change
 
 | Package | Current → Latest | What to watch for |
