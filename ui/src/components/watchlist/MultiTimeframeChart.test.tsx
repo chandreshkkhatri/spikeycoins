@@ -4,7 +4,9 @@ import { render, waitFor } from "@testing-library/react";
 // --- lightweight-charts stub ---------------------------------------------------------------
 // A permissive deep stub: every property is callable and returns another stub, so the chart
 // code can call whatever API it likes. Only setData/update are recorded.
-const setDataCalls: Array<{ chartId: number; data: Array<{ close: number }> }> = [];
+const setDataCalls: Array<{ chartId: number; data: Array<{ close: number; time?: number }> }> = [];
+// Last candle data set per chart, so series.data() behaves like the real series
+const seriesData = new Map<number, Array<{ close: number; time?: number }>>();
 const updateSpy = vi.fn();
 let chartCounter = 0;
 
@@ -15,10 +17,13 @@ function deepStub(chartId: number): unknown {
       if (prop === Symbol.toPrimitive) return () => 0;
       if (prop === "then") return undefined; // not a thenable
       if (prop === "setData") {
-        return (data: Array<{ close: number }>) => setDataCalls.push({ chartId, data });
+        return (data: Array<{ close: number; time?: number }>) => {
+          setDataCalls.push({ chartId, data });
+          if (data[0]?.close !== undefined) seriesData.set(chartId, data);
+        };
       }
       if (prop === "update") return updateSpy;
-      if (prop === "data") return () => [];
+      if (prop === "data") return () => seriesData.get(chartId) ?? [];
       return deepStub(chartId);
     },
     apply() {
@@ -38,7 +43,7 @@ vi.mock("@/lib/chart-cache", () => ({
   default: new Proxy({}, { get: () => async () => null }),
 }));
 
-import MultiTimeframeChart from "./MultiTimeframeChart";
+import MultiTimeframeChart, { getCandlePeriod } from "./MultiTimeframeChart";
 
 const DEFAULT_TIMEFRAMES = [
   { interval: "1d", label: "1 Day", index: 0 },
@@ -85,6 +90,7 @@ describe("MultiTimeframeChart lifecycle (TA-005)", { timeout: 15000 }, () => {
   beforeEach(() => {
     localStorage.clear();
     setDataCalls.length = 0;
+    seriesData.clear();
     updateSpy.mockClear();
     createChartSpy.mockClear();
   });
@@ -135,5 +141,88 @@ describe("MultiTimeframeChart lifecycle (TA-005)", { timeout: 15000 }, () => {
     render(<MultiTimeframeChart symbol="BTCUSDT" accountType="binance" marketType="futures" currentPrice={101} />);
     await waitFor(() => expect(updateSpy).toHaveBeenCalled(), { timeout: 4000 });
     expect(createChartSpy).toHaveBeenCalledTimes(DEFAULT_TIMEFRAMES.length);
+  });
+});
+
+describe("getCandlePeriod (TA-045)", () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  it("aligns weekly candles to Monday 00:00 UTC", () => {
+    // Thursday 2026-11-26 → week opened Monday 2026-11-23
+    expect(getCandlePeriod("1w", at("2026-11-26T15:00:00Z"))).toEqual({
+      start: at("2026-11-23T00:00:00Z"), end: at("2026-11-30T00:00:00Z"),
+    });
+    // Monday exactly at the open belongs to the new week
+    expect(getCandlePeriod("1w", at("2026-11-30T00:00:00Z"))?.start).toBe(at("2026-11-30T00:00:00Z"));
+  });
+
+  it("aligns monthly candles to calendar months", () => {
+    expect(getCandlePeriod("1M", at("2026-02-14T08:00:00Z"))).toEqual({
+      start: at("2026-02-01T00:00:00Z"), end: at("2026-03-01T00:00:00Z"),
+    });
+    expect(getCandlePeriod("1M", at("2026-12-31T23:59:59Z"))?.end).toBe(at("2027-01-01T00:00:00Z"));
+  });
+
+  it("keeps epoch alignment for intraday and daily candles", () => {
+    expect(getCandlePeriod("4h", at("2026-11-29T13:30:00Z"))?.start).toBe(at("2026-11-29T12:00:00Z"));
+    expect(getCandlePeriod("1d", at("2026-11-29T13:30:00Z"))?.start).toBe(at("2026-11-29T00:00:00Z"));
+    expect(getCandlePeriod("15m", at("2026-11-29T13:37:00Z"))?.start).toBe(at("2026-11-29T13:30:00Z"));
+    expect(getCandlePeriod("nope", 0)).toBeNull();
+  });
+});
+
+describe("MultiTimeframeChart candle-close refresh (TA-046)", { timeout: 20000 }, () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes only the chart whose candle closed, and keeps its older history", async () => {
+    localStorage.clear();
+    setDataCalls.length = 0;
+    seriesData.clear();
+    localStorage.setItem(
+      "spikeyCoins_chartSettings",
+      JSON.stringify({
+        version: 2,
+        selectedTimeframes: [
+          { interval: "1m", label: "1 Minute", index: 0 },
+          { interval: "1d", label: "1 Day", index: 1 },
+        ],
+        chartTimeframes: {},
+        autoScale: false, isLogScale: false, isCollapsed: false, collapsedCharts: {}, zoomLevels: {},
+      })
+    );
+    // Start 3s before a minute boundary; Date advances with real time
+    const boundary = Math.ceil(Date.now() / 60_000) * 60_000 + 60_000;
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true, now: boundary - 3_000 });
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const interval = new URL(String(input), "http://localhost").searchParams.get("interval") || "1m";
+      const step = interval === "1d" ? 86_400_000 : 60_000;
+      const last = Math.floor(Date.now() / step) * step;
+      const data = Array.from({ length: 5 }, (_, i) => ({
+        date: last - (4 - i) * step, open: 1, high: 1, low: 1, close: 1,
+      }));
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    render(<MultiTimeframeChart symbol="BTCUSDT" accountType="binance" marketType="futures" currentPrice={101} />);
+    await waitFor(() => expect(seriesData.size).toBe(2), { timeout: 4000 });
+    const calls = (interval: string) =>
+      fetchSpy.mock.calls.filter(([u]) => String(u).includes(`interval=${interval}`)).length;
+    const minuteCallsBefore = calls("1m");
+    const dayCallsBefore = calls("1d");
+
+    // Cross the minute boundary: only the 1m chart's candle closes
+    await waitFor(() => expect(calls("1m")).toBeGreaterThan(minuteCallsBefore), { timeout: 6000 });
+    expect(calls("1d")).toBe(dayCallsBefore);
+
+    // The refreshed page is merged: the candle that scrolled out of the fresh page is kept
+    await waitFor(() => {
+      const merged = Array.from(seriesData.values()).find((d) => d.length === 6);
+      expect(merged).toBeDefined();
+    });
   });
 });

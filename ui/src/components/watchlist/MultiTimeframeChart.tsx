@@ -186,14 +186,41 @@ const formatCountdown = (ms: number): string => {
   return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+// 1970-01-05 00:00 UTC was a Monday; Binance weekly candles open Monday 00:00 UTC
+const FIRST_MONDAY_MS = 4 * DAY_MS;
+
+/**
+ * The exchange candle containing `timeMs`: `[start, end)` in ms (UTC).
+ * Minute/hour/day candles are aligned to the Unix epoch. Weekly candles open on Monday
+ * 00:00 UTC, and monthly candles on the 1st of the month. Dividing by a fixed interval
+ * from the epoch put weeks on Thursdays and months on 30-day boundaries (TA-045).
+ */
+export function getCandlePeriod(interval: string, timeMs: number): { start: number; end: number } | null {
+  const match = interval.match(/^(\d+)([mhHdwM])$/);
+  if (!match) return null;
+  const value = parseInt(match[1], 10);
+  const unit = match[2];
+  if (unit === "M") {
+    const d = new Date(timeMs);
+    const monthIndex = d.getUTCFullYear() * 12 + d.getUTCMonth();
+    const startIndex = monthIndex - (monthIndex % value);
+    const start = Date.UTC(Math.floor(startIndex / 12), startIndex % 12, 1);
+    const end = Date.UTC(Math.floor((startIndex + value) / 12), (startIndex + value) % 12, 1);
+    return { start, end };
+  }
+  const intervalMs = parseIntervalToMs(interval);
+  if (intervalMs === 0) return null;
+  const offset = unit === "w" ? FIRST_MONDAY_MS : 0;
+  const start = Math.floor((timeMs - offset) / intervalMs) * intervalMs + offset;
+  return { start, end: start + intervalMs };
+}
+
 // Calculate time remaining for current candle
 const getTimeRemaining = (interval: string): number => {
-  const intervalMs = parseIntervalToMs(interval);
-  if (intervalMs === 0) return 0;
   const now = Date.now();
-  const currentPeriodStart = Math.floor(now / intervalMs) * intervalMs;
-  const nextPeriodStart = currentPeriodStart + intervalMs;
-  return nextPeriodStart - now;
+  const period = getCandlePeriod(interval, now);
+  return period ? period.end - now : 0;
 };
 
 const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
@@ -292,6 +319,8 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
     const lastPeriodRef = useRef<{ [key: string]: number }>({});
     // Flag to trigger refresh when candle closes
     const [candleCloseRefresh, setCandleCloseRefresh] = useState(0);
+    // Chart slots whose candle just closed; only these are refreshed (TA-046)
+    const closedSlotsRef = useRef<Set<number>>(new Set());
     // Track current candle OHLC data for each chart
     const currentCandleRef = useRef<{ [key: string]: { open: number; high: number; low: number; close: number } }>({});
     // Track the symbol that charts are currently loaded for (to prevent cross-symbol updates)
@@ -334,14 +363,17 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
 
           if (intervalMs === 0) return;
 
-          // Calculate current period start time
-          const currentPeriodStart = Math.floor(currentTime / intervalMs) * intervalMs;
+          // Start of the exchange candle that the live price belongs to
+          const period = getCandlePeriod(actualInterval, currentTime);
+          if (!period) return;
+          const currentPeriodStart = period.start;
           const periodKey = `${index}-${actualInterval}`;
           const lastPeriod = lastPeriodRef.current[periodKey];
 
           // Check if we've entered a new candle period
           if (lastPeriod !== undefined && lastPeriod !== currentPeriodStart) {
             shouldRefresh = true;
+            closedSlotsRef.current.add(index);
             // Reset current candle data for this chart
             delete currentCandleRef.current[periodKey];
             // Also invalidate the promise cache for this interval so the
@@ -1004,8 +1036,15 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
         if (!chartRef?.series || !chartRef?.chart) return;
         if (chartRef.isLoadingHistory || chartRef.hasMoreHistory === false) return;
 
-        // Capture the current symbol to verify after async fetch
-        const symbolAtFetchStart = displaySymbol;
+        // Anything that reloads this chart (timeframe change, refresh, symbol switch) takes a
+        // new load token or replaces the chart object; a history page fetched before that must
+        // not be merged in. The old symbol check compared two values from the same closure and
+        // could never fail (TA-047).
+        const tokenAtStart = chartLoadTokensRef.current[chartIndex];
+        const isStillCurrent = () =>
+          !chartRef.disposed &&
+          chartRefs.current[chartIndex] === chartRef &&
+          chartLoadTokensRef.current[chartIndex] === tokenAtStart;
 
         // Mark as loading
         chartRef.isLoadingHistory = true;
@@ -1013,11 +1052,17 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
 
         try {
           // Get current data from the series
-          const currentData = chartRef.series.data() as CandlestickData[];
-          if (currentData.length === 0) {
+          const dataAtStart = chartRef.series.data() as CandlestickData[];
+          if (dataAtStart.length === 0) {
             chartRef.hasMoreHistory = false;
             return;
           }
+          // At the memory cap: stop instead of fetching a page that would be discarded (TA-048)
+          if (dataAtStart.length >= MAX_CANDLES_IN_MEMORY) {
+            chartRef.hasMoreHistory = false;
+            return;
+          }
+          const currentData = dataAtStart;
 
           const oldestCandle = currentData[0];
           const oldestTime = (oldestCandle.time as number) * 1000;
@@ -1026,10 +1071,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
           // Fetch historical data
           const historicalData = await fetchHistoricalData(interval, toDate);
 
-          // Verify symbol hasn't changed during fetch
-          if (symbolAtFetchStart !== displaySymbol) {
-            return; // Symbol changed, discard fetched data
-          }
+          if (!isStillCurrent()) return; // chart reloaded meanwhile; discard this page
 
           if (historicalData.length === 0) {
             chartRef.hasMoreHistory = false;
@@ -1039,27 +1081,30 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
           // Save current visible range to restore after update
           const visibleRange = chartRef.chart.timeScale().getVisibleLogicalRange();
 
-          // Filter out any overlapping candles
-          const existingTimes = new Set(currentData.map(c => c.time));
-          const newCandles = historicalData.filter(c => !existingTimes.has(c.time));
+          // Merge into the series' *current* data (live ticks may have updated it meanwhile)
+          const latestData = chartRef.series.data() as CandlestickData[];
+          const existingTimes = new Set(latestData.map(c => c.time));
+          let newCandles = historicalData
+            .filter(c => !existingTimes.has(c.time))
+            .sort((a, b) => (a.time as number) - (b.time as number));
 
           if (newCandles.length === 0) {
             chartRef.hasMoreHistory = false;
             return;
           }
 
-          // Combine and sort by time
-          let mergedData = [...newCandles, ...currentData].sort(
-            (a, b) => (a.time as number) - (b.time as number)
-          );
-
-          // Memory management: trim if too many candles
-          if (mergedData.length > MAX_CANDLES_IN_MEMORY) {
-            mergedData = mergedData.slice(-MAX_CANDLES_IN_MEMORY);
+          // Memory cap: keep the newest of the *fetched* (older) candles that fit. Slicing the
+          // merged array from the end discarded exactly the page just fetched (TA-048).
+          const room = MAX_CANDLES_IN_MEMORY - latestData.length;
+          if (newCandles.length > room) {
+            newCandles = room > 0 ? newCandles.slice(-room) : [];
+            chartRef.hasMoreHistory = false;
+            if (newCandles.length === 0) return;
           }
 
-          // Check if chart is still valid and symbol hasn't changed before updating
-          if (chartRef.disposed || !chartRef.series || symbolAtFetchStart !== displaySymbol) return;
+          const mergedData = [...newCandles, ...latestData];
+
+          if (!chartRef.series) return;
 
           // Update series data
           chartRef.series.setData(mergedData);
@@ -1087,7 +1132,7 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
           setLoadingHistoryCharts(prev => ({ ...prev, [chartIndex]: false }));
         }
       },
-      [fetchHistoricalData, displaySymbol]
+      [fetchHistoricalData]
     );
 
     // Set up scroll handler to detect when user scrolls near the left edge
@@ -1128,7 +1173,10 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
       [loadMoreHistory]
     );
 
-    // Refresh all charts when a candle closes
+    // Refresh the charts whose candle just closed. Merge the fresh page into the series (so
+    // history the user scrolled back to load is kept) and keep their view unless they were
+    // following the live edge. Previously every close re-fetched *all* charts and snapped
+    // them to the present, discarding loaded history (TA-046).
     useEffect(() => {
       if (candleCloseRefresh === 0) return; // Skip initial render
 
@@ -1136,38 +1184,60 @@ const MultiTimeframeChart = memo<MultiTimeframeChartProps>(
       const thisRun = runIdRef.current;
       // Capture current symbol from loadedSymbolRef (which is set after successful chart load)
       const symbolAtRefresh = loadedSymbolRef.current;
+      const slots = Array.from(closedSlotsRef.current);
+      closedSlotsRef.current.clear();
 
       // Skip if charts haven't loaded yet for any symbol
       if (!symbolAtRefresh) return;
 
-      selectedTimeframes.forEach((tf, index) => {
-        const actualInterval = chartTimeframes[index] || tf.interval;
+      slots.forEach((index) => {
+        const tf = selectedTimeframes[index];
+        if (!tf) return;
+        const actualInterval = chartTimeframesRef.current[index] || tf.interval;
         const chartRef = chartRefs.current[index];
         // Skip if chart is disposed or series is not available
-        if (chartRef?.series && !chartRef.disposed) {
-          fetchChartData(actualInterval).then((data) => {
-            // Verify run ID and loaded symbol haven't changed during fetch
-            if (runIdRef.current !== thisRun || loadedSymbolRef.current !== symbolAtRefresh) {
-              return; // State changed during fetch, discard data
+        if (!chartRef?.series || chartRef.disposed) return;
+
+        const token = beginChartLoad(index);
+        fetchChartData(actualInterval).then((data) => {
+          // Lifecycle/symbol changed, or a newer load (e.g. timeframe change) owns this chart
+          if (
+            runIdRef.current !== thisRun ||
+            loadedSymbolRef.current !== symbolAtRefresh ||
+            chartLoadTokensRef.current[index] !== token ||
+            chartRefs.current[index] !== chartRef ||
+            chartRef.disposed
+          ) {
+            return;
+          }
+          if (data.length === 0 || !chartRef.series || typeof chartRef.series.setData !== "function") return;
+          try {
+            const timeScale = chartRef.chart?.timeScale();
+            // ~0 at the live edge; negative once the user has scrolled back
+            const followingLive = timeScale ? timeScale.scrollPosition() >= -1 : true;
+            const visibleRange = timeScale?.getVisibleLogicalRange() ?? null;
+
+            const existing = chartRef.series.data() as CandlestickData[];
+            const firstFresh = data[0].time as number;
+            const olderHistory = existing.filter((c) => (c.time as number) < firstFresh);
+            chartRef.series.setData([...olderHistory, ...data]);
+
+            // Clear the cached candle OHLC so the live-update timer
+            // re-reads fresh values from the series on its next tick,
+            // instead of overwriting the API data with stale values.
+            const periodKey = `${index}-${actualInterval}`;
+            delete currentCandleRef.current[periodKey];
+            if (followingLive) {
+              timeScale?.scrollToRealTime();
+            } else if (visibleRange) {
+              timeScale?.setVisibleLogicalRange(visibleRange);
             }
-            // Double-check disposed state after async fetch
-            if (data.length > 0 && chartRef.series && !chartRef.disposed && typeof chartRef.series.setData === "function") {
-              try {
-                chartRef.series.setData(data);
-                // Clear the cached candle OHLC so the live-update timer
-                // re-reads fresh values from the series on its next tick,
-                // instead of overwriting the API data with stale values.
-                const periodKey = `${index}-${actualInterval}`;
-                delete currentCandleRef.current[periodKey];
-                chartRef.chart?.timeScale().scrollToRealTime();
-              } catch {
-                // Chart might be disposed
-              }
-            }
-          }).catch(() => {
-            // Ignore fetch errors silently
-          });
-        }
+          } catch {
+            // Chart might be disposed
+          }
+        }).catch(() => {
+          // Ignore fetch errors silently
+        });
       });
       // NOTE: displaySymbol intentionally excluded - we use loadedSymbolRef to track
       // the symbol that charts are actually loaded for, and runIdRef for invalidation
