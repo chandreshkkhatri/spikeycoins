@@ -66,10 +66,13 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
     selectedAccount?.accountType === "binance" &&
     watchlists.find((w) => w.id === currentWatchlistId)?.isSystem;
 
-  if (loading) {
+  // Full skeleton only when there is nothing to show yet. Later loads (e.g. switching
+  // watchlists) keep the layout, and so the TradingWindow with its form, chart and sockets,
+  // mounted; a progress bar shows instead (TA-024). The skeleton now renders on mobile too.
+  if (loading && watchlistItems.length === 0) {
     return (
-      <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
-        <div className="hidden h-full md:grid md:grid-cols-[320px_1fr]">
+      <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-xs">
+        <div className="grid h-full grid-cols-1 md:grid-cols-[320px_1fr]">
           <div className="h-full flex flex-col border-r border-border bg-card overflow-hidden">
             {/* Skeleton Header */}
             <div className="flex items-center justify-between border-b border-border bg-muted/30 p-3">
@@ -112,7 +115,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
               ))}
             </div>
           </div>
-          <div className="h-full overflow-hidden bg-background flex items-center justify-center">
+          <div className="hidden h-full overflow-hidden bg-background md:flex items-center justify-center">
             <div className="flex flex-col items-center gap-4">
               <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
               <p className="text-sm text-muted-foreground">
@@ -127,7 +130,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
 
   if (accounts.length === 0 || !selectedAccount) {
     return (
-      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card p-8 text-center shadow-sm">
+      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card p-8 text-center shadow-xs">
         <div className="flex flex-col items-center gap-4">
           <h3 className="text-xl font-semibold text-foreground">
             Trading Panel
@@ -169,6 +172,13 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
       ref={isSearchOpen ? searchContainerRef : null}
       className="h-full flex flex-col border-r border-border bg-card overflow-hidden"
     >
+      {loading && (
+        <div
+          role="status"
+          aria-label="Loading watchlist"
+          className="h-0.5 w-full animate-pulse bg-primary/60"
+        />
+      )}
       <div className="flex items-center justify-between border-b border-border bg-muted/30 p-3 h-[50px]">
         {isSearchOpen ? (
           <div
@@ -186,7 +196,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
                 }
               }}
               placeholder="Search..."
-              className="flex-1 h-8 bg-transparent border-none text-sm focus:outline-none placeholder:text-muted-foreground"
+              className="flex-1 h-8 bg-transparent border-none text-sm focus:outline-hidden placeholder:text-muted-foreground"
             />
             <Button
               size="icon"
@@ -309,7 +319,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
               value={newWatchlistName}
               onChange={(e) => setNewWatchlistName(e.target.value)}
               placeholder="Watchlist Name"
-              className="h-8 flex-1 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="h-8 flex-1 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === "Enter") createWatchlist();
@@ -427,7 +437,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
   );
 
   return (
-    <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
+    <div className="h-full w-full overflow-hidden rounded-lg border border-border bg-background shadow-xs">
       {/* Desktop View */}
       <div className="hidden h-full md:grid md:grid-cols-[320px_1fr]">
         {renderWatchlistContent()}
@@ -439,7 +449,7 @@ const Watchlist = memo(function Watchlist(props: WatchlistProps) {
       {/* Mobile View */}
       <div className="flex h-full flex-col md:hidden relative">
         <div
-          className="flex items-center justify-between border-b border-border bg-card p-4 shadow-sm z-20 relative cursor-pointer hover:bg-accent/50 transition-colors"
+          className="flex items-center justify-between border-b border-border bg-card p-4 shadow-xs z-20 relative cursor-pointer hover:bg-accent/50 transition-colors"
           onClick={() => setIsMobileWatchlistOpen(!isMobileWatchlistOpen)}
         >
           <div className="flex items-center gap-2">

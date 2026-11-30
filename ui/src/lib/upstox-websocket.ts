@@ -1,7 +1,7 @@
 "use client";
 
 import * as protobuf from "protobufjs";
-import { getApiUrl } from "./api";
+import api, { getApiUrl } from "./api";
 
 // Client-side WebSocket manager for Upstox Market Data Feed v3
 // Uses server API routes to authorize and to resolve instrument keys
@@ -136,17 +136,25 @@ export class UpstoxWebSocket implements WebSocketManager {
       // Resolve instrument keys
       await this.mapSymbolsToInstruments(symbols);
 
-      // Authorize via server
-      const authResp = await fetch(
-        `/api/upstox/market-data/authorize?accountId=${encodeURIComponent(
-          this.accountId,
-        )}`,
-        { cache: "no-store" },
-      );
-      const authJson = await authResp.json().catch(() => ({}));
-      if (!authResp.ok || !authJson?.success || !authJson?.url) {
+      // Authorize via server. Uses the shared api client so the request carries the user's
+      // Bearer token (with refresh); the raw fetch had no Authorization header, so it always
+      // got 401 and retried forever (TA-063). validateStatus keeps the error-code handling.
+      const authResp = await api.get("/upstox/market-data/authorize", {
+        params: { accountId: this.accountId },
+        validateStatus: () => true,
+      });
+      const authJson = (authResp.data ?? {}) as {
+        success?: boolean; url?: string; code?: string; sandbox?: boolean; message?: string; error?: string;
+      };
+      if (authResp.status < 200 || authResp.status >= 300 || !authJson?.success || !authJson?.url) {
         // Handle specific error codes with user-friendly messages
         const errorCode = authJson?.code;
+
+        // Not signed in / session expired: retrying can't help
+        if (authResp.status === 401 && !errorCode) {
+          this.isConnecting = false;
+          return;
+        }
 
         if (authJson?.sandbox || errorCode === "SANDBOX_NOT_SUPPORTED") {
           this.isConnecting = false;
@@ -302,12 +310,12 @@ export class UpstoxWebSocket implements WebSocketManager {
     try {
       const instrumentKeys = Array.from(this.subscribedSymbols.values());
       if (instrumentKeys.length) {
-        const resp = await fetch(getApiUrl("/api/upstox/market-data/quotes"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ accountId: this.accountId, instrumentKeys }),
+        // The route is GET with comma-separated `instruments` (it was POSTed, so it 404'd)
+        const resp = await api.get("/upstox/market-data/quotes", {
+          params: { accountId: this.accountId, instruments: instrumentKeys.join(",") },
+          validateStatus: () => true,
         });
-        const json = await resp.json().catch(() => ({}));
+        const json = (resp.data ?? {}) as { success?: boolean; data?: Record<string, unknown> };
         if (json?.success && json?.data) {
           const entries = Object.entries(json.data) as [string, Record<string, unknown>][];
           for (const [ik, feed] of entries) {

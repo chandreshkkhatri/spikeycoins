@@ -12,7 +12,7 @@ priority or imply that the live-order journey is release-ready.
 
 | ID | Category | Task Description | Target Component | Status |
 |---|---|---|---|---|
-| **BG-001** | Security | Encrypt all stored API keys & secrets in MongoDB using AES-256-GCM. | `web-server` / Database | ✅ Done |
+| **BG-001** | Security | Encrypt all stored API keys & secrets in MongoDB. Implemented with AES-256-CBC (no auth tag); a November 2026 fix covers update paths too. GCM migration: BG-043. | `web-server` / Database | ✅ Done |
 | **BG-002** | Execution | Implement server-side tracking of Trailing Stop Loss logic. | `web-server` / `lib` | 🟥 To Do |
 | **BG-003** | Execution | Build external webhook trade execution endpoint (for TradingView alerts integration). | `web-server` / `routes` | 🟥 To Do |
 | **BG-004** | UI/UX | Persist user sorting preferences in the Screener across browser refreshes. | `ui` / Screener | 🟥 To Do |
@@ -25,7 +25,7 @@ priority or imply that the live-order journey is release-ready.
 | **BG-035** | Execution | Terminal audit, money at risk: quantity carries over across symbol switches; SL not checked against entry side; SL/TP retry broken for MARKET entries (TA-001, TA-010, TA-011). See [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md). | `ui` / TradingWindow | ✅ Done |
 | **BG-036** | Reliability | Terminal audit, data correctness: `/trading/summary` cache hit returns `{}`; account-switch race in `trading-data-context`; futures order book parsed with the wrong field names (TA-002, TA-003, TA-004). | `ui` / `web-server` | ✅ Done |
 | **BG-037** | Execution | Terminal audit, backend SL/TP safety net: spot drops SL/TP; algo-order cancel filter; validate before cancelling (TA-012, TA-013). | `web-server` / orders | ✅ Done |
-| **BG-038** | Security | Add auth, rate limiting and caching to `/api/search/symbols`, and use futures `exchangeInfo` (TA-070). Restrict `?token=` to SSE, add constant-time JWT compare, remove the secret fallback (TA-071, TA-072). | `web-server` / routes | 🟨 In Progress (TA-070 done; TA-071/072 open) |
+| **BG-038** | Security | Add auth, rate limiting and caching to `/api/search/symbols`, and use futures `exchangeInfo` (TA-070). Restrict `?token=` to SSE, add constant-time JWT compare, remove the secret fallback (TA-071, TA-072). | `web-server` / routes | ✅ Done (rate limiting split out: see TERMINAL_AUDIT TA-070) |
 
 ---
 
@@ -51,10 +51,15 @@ priority or imply that the live-order journey is release-ready.
 | **BG-028** | Testing | Write integration test coverage for `TradingWindow.tsx` (2800 lines, 33 hooks, real order-entry path) capturing its *current* behavior — order placement, validation, leverage, SL/TP, retry-on-fail. 14 tests added (including the "no account selected" branch); safety net for BG-024's extraction. See [sprint-2-summary.md](sprints/sprint-2-summary.md). | `ui` / Tests | ✅ Done |
 | **BG-029** | Performance | Implement multi-tenant rate-limit fair-share estimation and caching to prevent user starvation on the shared Binance IP rate-limit budget. | `web-server` / `lib` | 🟥 To Do |
 | **BG-034** | UI/UX | Consolidate Terminal into one responsive workspace: eliminate duplicate chart mounts, fix mobile loading and the Brokers link, label liquidation estimates, and improve keyboard controls. See acceptance criteria below; audit T-06–T-09. | `ui` / Terminal | ⏸ Deferred — Market Watch focus |
-| **BG-039** | Reliability | Terminal audit, watchlist and charts: removeSymbol never saved, watchlist id leaks across accounts, chart run-id collision, double TradingWindow mount, stale-response guards (TA-005, TA-020–029, TA-040–053). | `ui` / watchlist | 🟨 In Progress (TA-005, TA-020, TA-023 done) |
-| **BG-040** | Integration | Terminal audit: Upstox is non-functional on the terminal (orders, funds, feed, history). Hide it, then rebuild it as its own project (TA-060–065). | `ui` / `web-server` | 🟥 To Do |
-| **BG-041** | Tech Debt | Dependency upgrades per the watch-list in [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md#dependency-upgrade-watch-list): minors first, then one major per change (Express 5, Mongoose 9, TS 7, Tailwind 4, ESLint 9 flat config for web-server, lucide 1, msw 3). Move Node off EOL v23. | `ui` / `web-server` | 🟥 To Do |
+| **BG-039** | Reliability | Terminal audit, watchlist and charts: removeSymbol never saved, watchlist id leaks across accounts, chart run-id collision, double TradingWindow mount, stale-response guards (TA-005, TA-020–029, TA-040–053). | `ui` / watchlist | 🟨 In Progress (all but TA-028 and TA-053 done) |
+| **BG-040** | Integration | Terminal audit: Upstox is non-functional on the terminal (orders, funds, feed, history). Hide it, then rebuild it as its own project (TA-060–065). | `ui` / `web-server` | 🟨 In Progress (feed auth, order/funds mapping and interval/date mapping fixed; order placement TA-060 and instrument keys TA-065 open) |
+| **BG-041** | Tech Debt | Dependency upgrades per the watch-list in [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md#dependency-upgrade-watch-list): minors first, then one major per change (Express 5, Mongoose 9, TS 7, Tailwind 4, ESLint 9 flat config for web-server, lucide 1, msw 3). Move Node off EOL v23. | `ui` / `web-server` | 🟨 In Progress (done: in-major updates, Node 24, Express 5, Mongoose 9, ESLint 9 flat config, lucide 1, jest-dom 8, Tailwind 4, TypeScript 6. Blocked: msw 3 (jsdom AbortSignal), TypeScript 7 (see BG-045). Remaining: helmet 8, dotenv 18, web-push 4, protobufjs 8, @google/genai 3, vitest 5, ESLint 10, react-table 9) |
 | **BG-042** | Execution | Real stop-loss / take-profit support for Binance **spot** accounts (STOP_LOSS / OCO after fill). Until then spot orders with SL/TP are rejected (TA-012), so spot accounts can't trade from the terminal. Needs live testnet verification. | `web-server` / orders | 🟥 To Do |
+| **BG-043** | Security | Encryption-at-rest migration: require `ENCRYPTION_KEY` in production, move `encryption.ts` from AES-256-CBC to authenticated AES-256-GCM (as AGENTS.md already claims), and re-encrypt stored broker API keys. `decrypt()` supports both GCM and legacy CBC; `reencrypt-account-credentials.cjs` supports `OLD_ENCRYPTION_KEY` rotation. See [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md) TA-072. | `web-server` / `lib` | ✅ Done |
+| **BG-044** | Security | Per-user rate limiting for `/api/search/symbols` (auth + caching are done; split from BG-038). Implemented via `createRateLimiter` (60 req/min per user). See [TERMINAL_AUDIT.md](TERMINAL_AUDIT.md) TA-070. | `web-server` / routes | ✅ Done |
+| **BG-045** | Tech Debt | Prerequisite for TypeScript 7: move `web-server` from node10 to `node16`/`nodenext` module resolution. This changes runtime semantics: dynamic `import()` and ESM-only deps such as `@google/genai`. Also replace `ts-node-dev` and wait for typescript-eslint / Next.js support for the TS 7 API. | `web-server` / build | 🟥 To Do |
+| **BG-046** | UI/UX | "Prices stale" indicator on the Terminal, driven by `binanceWebSocketService.getLastMessageAt()` (TA-050 follow-up). | `ui` / Terminal | 🟥 To Do |
+| **BG-047** | Tech Debt | Resolve the 10 `@next/next/no-location-assign-relative-destination` warnings introduced by eslint-config-next 16.4. | `ui` / lint | 🟥 To Do |
 
 ---
 

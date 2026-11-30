@@ -23,23 +23,26 @@ The project is organized as a monorepo with two main components:
 
 ### Frontend
 - **Framework**: Next.js 16 (App Router) with React 19
-- **Language**: TypeScript
-- **Styling**: Tailwind CSS, Radix UI
+- **Language**: TypeScript 6
+- **Styling**: Tailwind CSS 4, Radix UI, Lucide icons
 - **State Management**: React Context API
-- **Charts**: Lightweight Charts
+- **Charts**: Lightweight Charts 5
+- **Testing**: Vitest + Testing Library + MSW; Playwright for e2e
 - **PWA**: Installable with offline IndexedDB candle cache
 
 ### Backend
-- **Runtime**: Node.js
-- **Framework**: Express.js
-- **Language**: TypeScript
-- **Database**: MongoDB (Mongoose)
+- **Runtime**: Node.js 24 LTS
+- **Framework**: Express 5
+- **Language**: TypeScript 6
+- **Database**: MongoDB (Mongoose 9)
 - **Broker SDKs**: Upstox JS SDK, Binance API
+- **Testing / Lint**: Vitest; ESLint 9 (flat config) + typescript-eslint
 
 ## 📋 Prerequisites
 
 Before running the project, ensure you have the following installed:
-- [Node.js](https://nodejs.org/) (v18 or higher)
+- [Node.js](https://nodejs.org/) 24 LTS (see `.nvmrc`; `nvm use` picks it up)
+- [pnpm](https://pnpm.io/) (both packages use `pnpm-lock.yaml`)
 - [MongoDB](https://www.mongodb.com/) (Local instance or Atlas URI)
 
 ## 🚀 Getting Started
@@ -50,7 +53,7 @@ Navigate to the backend directory and install dependencies:
 
 ```bash
 cd web-server
-npm install
+pnpm install
 ```
 
 Create a `.env` file based on the example:
@@ -59,12 +62,12 @@ Create a `.env` file based on the example:
 cp .env.example .env
 ```
 
-Update the `.env` file with your MongoDB connection string and other secrets.
+Update the `.env` file with your MongoDB connection string and secrets. `JWT_SECRET` and `SESSION_SECRET` are required in production (the server refuses to start without them); set `ENCRYPTION_KEY` too.
 
 Start the backend server:
 
 ```bash
-npm run dev
+pnpm dev
 ```
 The server will start on `http://localhost:8000` (default).
 
@@ -74,7 +77,7 @@ Open a new terminal, navigate to the frontend directory, and install dependencie
 
 ```bash
 cd ui
-npm install
+pnpm install
 ```
 
 Create a `.env` file:
@@ -88,15 +91,28 @@ Ensure `NEXT_PUBLIC_API_URL` points to your backend (e.g., `http://localhost:800
 Start the frontend development server:
 
 ```bash
-npm run dev
+pnpm dev
 ```
 The application will be available at `http://localhost:3020` (default; configurable via `PORT`). The dev server is launched through a custom `scripts/dev.mjs` wrapper.
 
+### 3. Checks
+
+Run these in each package before submitting changes:
+
+```bash
+pnpm type-check
+pnpm test
+pnpm lint
+pnpm build
+```
+
 ## 📚 Further Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) — system design, broker layer, WebSocket services, data model
-- [Contributing](CONTRIBUTING.md) — setup, coding standards, and PR workflow
-- [Backend README](web-server/README.md) / [Quickstart](web-server/QUICKSTART.md) — API reference and onboarding
+- [Agent handbook](AGENTS.md): conventions and coding standards (also for human contributors)
+- [Architecture](docs/ARCHITECTURE.md): system design, broker layer, WebSocket services, data model
+- [Backend README](web-server/README.md) / [Quickstart](web-server/QUICKSTART.md): API reference and onboarding
+- [Frontend README](ui/README.md)
+- [Terminal audit](docs/TERMINAL_AUDIT.md): findings, fixes and dependency upgrade log
 - [Roadmap](docs/ROADMAP.md) · [Backlog](docs/BACKLOG.md)
 
 ## 📄 License

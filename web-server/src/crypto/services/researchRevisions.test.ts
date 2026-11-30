@@ -42,7 +42,7 @@ describe('research revision persistence', () => {
     expect(mocks.archive.mock.invocationCallOrder[0]).toBeLessThan(mocks.replace.mock.invocationCallOrder[0]);
     expect(mocks.replace).toHaveBeenCalledWith({ _id: 'report', revision: 2 }, expect.objectContaining({
       $set: expect.objectContaining({ revision: 3, headline: 'Replacement', isPublishable: false }),
-    }), { runValidators: true, new: true });
+    }), { runValidators: true, returnDocument: "after" });
     expect(mocks.replace.mock.calls[0][1].$set).not.toHaveProperty('inputSnapshotHistory');
     expect(mocks.replace.mock.calls[0][1].$set).not.toHaveProperty('_id');
   });

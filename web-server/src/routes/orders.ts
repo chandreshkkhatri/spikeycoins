@@ -5,6 +5,7 @@ import { asyncHandler } from "../lib/async-handler";
 import { BrokerFactory } from "../lib/broker-factory";
 import { placeFuturesOrderWithRisk } from "../lib/binance-futures-order.service";
 import { UpstoxOrder, UpstoxPlaceOrderParams, UpstoxModifyOrderParams } from "../lib/upstox-types";
+import { routeParam } from "../lib/route-params";
 
 const router: Router = Router();
 
@@ -70,6 +71,9 @@ router.get(
           time: o.createTime,
           updateTime: o.updateTime,
           orderCategory: "conditional",
+          // Keep whole-position / reduce-only flags (TA-036)
+          closePosition: o.closePosition === true || o.closePosition === "true",
+          reduceOnly: o.reduceOnly === true || o.reduceOnly === "true",
         }));
 
         orders = [...normalizedBasic, ...normalizedAlgo];
@@ -319,7 +323,7 @@ router.put(
 router.delete(
   "/:orderId",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { orderId } = req.params;
+    const orderId = routeParam(req, "orderId");
     const symbol = (req.query.symbol as string) || req.body?.symbol;
     const account = req.account!;
 

@@ -37,7 +37,7 @@ export default function EnhancedCard({
   return (
     <div
       className={cn(
-        "relative flex flex-col overflow-hidden rounded-xl border border-border/50 bg-card text-card-foreground shadow-sm transition-all duration-300 animate-in fade-in slide-in-from-bottom-4",
+        "relative flex flex-col overflow-hidden rounded-xl border border-border/50 bg-card text-card-foreground shadow-xs transition-all duration-300 animate-in fade-in slide-in-from-bottom-4",
         hoverable && "hover:-translate-y-1 hover:shadow-xl hover:border-primary/20",
         className
       )}
@@ -57,7 +57,7 @@ export default function EnhancedCard({
             alt={imageAlt}
             className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-black/10 to-transparent pointer-events-none" />
+          <div className="absolute inset-0 bg-linear-to-b from-black/10 to-transparent pointer-events-none" />
         </div>
       )}
 
@@ -65,7 +65,7 @@ export default function EnhancedCard({
         <div className="p-6 pb-2">
           {title && <div className="mb-2 text-xl font-semibold leading-tight tracking-tight">{title}</div>}
           {description && (
-            <div className="line-clamp-2 min-h-[2.5rem] text-sm text-muted-foreground">
+            <div className="line-clamp-2 min-h-10 text-sm text-muted-foreground">
               {description}
             </div>
           )}

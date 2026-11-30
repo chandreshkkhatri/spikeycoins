@@ -1270,8 +1270,14 @@ export function useTradingWindow({
       return;
     }
 
-    // Mandatory Stop Loss check
-    if (!Number.isFinite(Number(orderForm.stopLoss)) || Number(orderForm.stopLoss) <= 0) {
+    if (orderForm.type !== "MARKET" && orderForm.type !== "LIMIT") {
+      setError("This order type isn't supported yet. Use Market or Limit.");
+      return;
+    }
+
+    // Mandatory Stop Loss check. Reduce-only orders close (part of) a position, so they are
+    // exempt and carry no SL/TP: attaching one would leave an orphaned stop (TA-018).
+    if (!orderForm.reduceOnly && (!Number.isFinite(Number(orderForm.stopLoss)) || Number(orderForm.stopLoss) <= 0)) {
       setError("Stop Loss is mandatory for risk management");
       return;
     }
@@ -1303,7 +1309,7 @@ export function useTradingWindow({
     // SL/TP must sit on the correct side of the entry price. The entry order is placed
     // before the backend validates SL/TP, so a wrong-side SL would leave the new position
     // unprotected (TA-010).
-    const sideError = validateSlTpSides({
+    const sideError = orderForm.reduceOnly ? null : validateSlTpSides({
       side: orderForm.side,
       entryPrice:
         orderForm.type === "LIMIT" ? parseFloat(orderForm.price) : currentPrice,
@@ -1372,10 +1378,14 @@ export function useTradingWindow({
         }),
         reduceOnly: orderForm.reduceOnly,
         leverage: parseFloat(orderForm.leverage),
-        stopLoss: parseFloat(orderForm.stopLoss),
-        takeProfit: orderForm.takeProfit
-          ? parseFloat(orderForm.takeProfit)
-          : undefined,
+        ...(orderForm.reduceOnly
+          ? {}
+          : {
+              stopLoss: parseFloat(orderForm.stopLoss),
+              takeProfit: orderForm.takeProfit
+                ? parseFloat(orderForm.takeProfit)
+                : undefined,
+            }),
       };
 
       const response = await api.post("/orders/place", orderData);
@@ -1906,7 +1916,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
             {/* Existing Position Warning */}
             {existingPosition && (
               <div className="existing-position-warning">
-                <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+                <AlertTriangle className="h-4 w-4 shrink-0" />
                 <div className="flex-1">
                   <span className="font-medium">
                     Existing {existingPosition.size > 0 ? "LONG" : "SHORT"} position
@@ -2191,8 +2201,8 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
                 >
                   <option value="MARKET">Market</option>
                   <option value="LIMIT">Limit</option>
-                  <option value="STOP_MARKET">Stop Market</option>
-                  <option value="TAKE_PROFIT_MARKET">Take Profit Mkt</option>
+                  {/* Stop Market / Take Profit Mkt entries are hidden until the form has a
+                      trigger-price input; without one they were sent with stopPrice NaN (TA-015). */}
                 </select>
               </div>
 
@@ -2297,7 +2307,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
 
               {/* Column 3: Config & Account Info */}
               <div className="unified-form-sidebar">
-                <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-sm">
+                <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-xs">
                   <div className="font-medium text-muted-foreground mb-2 text-[1rem]">
                     Config
                   </div>
@@ -2516,7 +2526,7 @@ const TradingWindow = memo(function TradingWindow(props: TradingWindowProps) {
 
                 {/* Account Details */}
                 {!dataReadinessReason && accountDetails && (
-                  <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-sm">
+                  <div className="bg-card p-3 rounded-md text-xs space-y-1.5 border shadow-xs">
                     <div className="font-medium text-muted-foreground mb-1 text-[1rem]">
                       Account Info
                     </div>

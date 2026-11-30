@@ -182,4 +182,44 @@ describe("TradingDataProvider refresh path", () => {
     expect(latest().error).toBe("Binance timeout");
     expect(latest().positions.map((p) => p.symbol)).toEqual(["BTCUSDT"]);
   });
+
+  // TA-061 / TA-062: Upstox orders and funds used the wrong field names
+  it("maps Upstox order-book and funds fields, listing only working orders", async () => {
+    vi.spyOn(api, "get").mockImplementation((async (url: string) => {
+      if (url === "/positions") return { data: { success: true, data: [] } };
+      if (url === "/orders") {
+        return {
+          data: {
+            success: true,
+            data: [
+              { order_id: "U1", trading_symbol: "RELIANCE", transaction_type: "BUY", order_type: "LIMIT",
+                quantity: 5, price: 2500, status: "open", order_timestamp: "2026-11-29 10:00:00" },
+              { order_id: "U2", trading_symbol: "INFY", transaction_type: "SELL", order_type: "SL-M",
+                quantity: 2, price: 0, trigger_price: 1500, status: "trigger pending" },
+              { order_id: "U3", trading_symbol: "TCS", transaction_type: "BUY", order_type: "MARKET",
+                quantity: 1, price: 0, status: "complete" },
+              { order_id: "U4", trading_symbol: "TCS", transaction_type: "BUY", order_type: "LIMIT",
+                quantity: 1, price: 1, status: "rejected" },
+            ],
+          },
+        };
+      }
+      if (String(url).startsWith("/funds")) {
+        return { data: { success: true, funds: { availableBalance: "12345.50", totalBalance: "20000" } } };
+      }
+      return { data: { success: false } };
+    }) as unknown as typeof api.get);
+
+    const upstox = { _id: "upstox-1", accountName: "U", accountType: "upstox", isActive: true } as TradingAccount;
+    render(<Harness account={upstox} symbol="RELIANCE" />);
+
+    await waitFor(() => expect(latest().orders).toHaveLength(2));
+    expect(latest().orders.map((o) => [o.id, o.symbol, o.transactionType, o.orderType, o.status])).toEqual([
+      ["U1", "RELIANCE", "BUY", "LIMIT", "OPEN"],
+      ["U2", "INFY", "SELL", "SL-M", "TRIGGER_PENDING"],
+    ]);
+    expect(latest().orders[1].stopPrice).toBe(1500);
+    await waitFor(() => expect(latest().accountDetails?.availableBalance).toBe(12345.5));
+    expect(latest().accountDetails?.equity).toBe(20000);
+  });
 });

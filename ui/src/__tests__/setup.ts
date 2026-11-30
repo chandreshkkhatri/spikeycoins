@@ -32,6 +32,7 @@ vi.mock("@/lib/binance-websocket", () => {
       connect: vi.fn().mockResolvedValue(undefined),
       disconnect: vi.fn(),
       subscribe: vi.fn(),
+      unsubscribe: vi.fn(),
       addSymbol: vi.fn(),
       removeSymbol: vi.fn(),
     },

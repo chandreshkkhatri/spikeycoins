@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import axios from "axios";
 import { Request, RequestHandler, Response } from "express";
-import router from "./search";
+import router, { searchRateLimiter } from "./search";
 import { requireAuth } from "../lib/auth-middleware";
 import { BinanceService } from "../lib/binance-service";
 
@@ -40,13 +40,15 @@ const futuresInfo = {
 describe("GET /api/search/symbols", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  // TA-070
-  it("requires authentication for every search route", () => {
+  // TA-070 / BG-044
+  it("requires authentication and per-user rate limiting for every search route", () => {
     const layers = router.stack as Layer[];
     const firstRouteIndex = layers.findIndex((l) => l.route);
     const authIndex = layers.findIndex((l) => !l.route && l.handle === requireAuth);
+    const limiterIndex = layers.findIndex((l) => !l.route && l.handle === searchRateLimiter);
     expect(authIndex).toBeGreaterThanOrEqual(0);
-    expect(authIndex).toBeLessThan(firstRouteIndex);
+    expect(limiterIndex).toBeGreaterThan(authIndex);
+    expect(limiterIndex).toBeLessThan(firstRouteIndex);
   });
 
   it("searches cached USD-M futures contracts (not spot) and skips non-trading ones", async () => {

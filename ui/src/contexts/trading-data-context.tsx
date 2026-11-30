@@ -25,6 +25,8 @@ interface Position {
   symbol: string;
   size: number;
   entryPrice: number;
+  /** Exchange mark price at fetch time (backend `lastPrice`); undefined if not provided */
+  markPrice?: number;
   pnl: number;
   leverage: number;
   liquidationPrice?: number;
@@ -138,6 +140,14 @@ interface SummaryCache {
 }
 const SUMMARY_CACHE = new Map<string, SummaryCache>();
 const SUMMARY_CACHE_TTL = 5000; // 5 seconds for summary data
+
+/** Broker order status → upper snake case ("trigger pending" → "TRIGGER_PENDING"). */
+function normalizeOrderStatus(status: unknown): string {
+  return String(status ?? '').trim().toUpperCase().replace(/\s+/g, '_');
+}
+const TERMINAL_ORDER_STATUSES = new Set([
+  'COMPLETE', 'FILLED', 'REJECTED', 'CANCELLED', 'CANCELED', 'EXPIRED',
+]);
 
 const DEFAULT_SYMBOL_INFO: SymbolInfo = {
   tickSize: '0.01',
@@ -310,7 +320,11 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
         
         if (response.data?.success) {
           const ordersData = response.data.orders || response.data.data || [];
-          return ordersData.map((o: {
+          return ordersData
+            // Only working orders: Upstox returns the whole day's book, including completed,
+            // rejected and cancelled orders (TA-061)
+            .filter((o: { status?: string }) => !TERMINAL_ORDER_STATUSES.has(normalizeOrderStatus(o.status)))
+            .map((o: {
             id?: string;
             orderId?: string;
             symbol: string;
@@ -329,17 +343,28 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
             time?: string | number;
             orderCategory?: 'basic' | 'conditional';
             closePosition?: boolean;
+            // Upstox field names (raw order book)
+            order_id?: string;
+            trading_symbol?: string;
+            tradingsymbol?: string;
+            transaction_type?: string;
+            order_type?: string;
+            trigger_price?: string | number;
+            filled_quantity?: string | number;
+            order_timestamp?: string;
           }) => ({
-            id: o.id || o.orderId || '',
-            symbol: o.symbol,
+            // Upstox orders used to map to id '' (so cancel hit DELETE /orders/) and empty
+            // side/type (TA-061)
+            id: String(o.id || o.orderId || o.order_id || ''),
+            symbol: o.symbol || o.trading_symbol || o.tradingsymbol || '',
             price: parseFloat(String(o.price)) || 0,
-            stopPrice: parseFloat(String(o.stopPrice)) || 0,
-            orderType: o.orderType || o.type || '',
-            transactionType: o.transactionType || o.side || '',
+            stopPrice: parseFloat(String(o.stopPrice ?? o.trigger_price)) || 0,
+            orderType: o.orderType || o.type || o.order_type || '',
+            transactionType: o.transactionType || o.side || o.transaction_type || '',
             quantity: parseFloat(String(o.quantity || o.origQty)) || 0,
-            status: o.status,
-            filledQuantity: parseFloat(String(o.filledQuantity || o.executedQty)) || 0,
-            timestamp: o.timestamp || o.time,
+            status: normalizeOrderStatus(o.status),
+            filledQuantity: parseFloat(String(o.filledQuantity || o.executedQty || o.filled_quantity)) || 0,
+            timestamp: o.timestamp || o.time || o.order_timestamp,
             orderCategory: o.orderCategory,
             closePosition: o.closePosition,
           }));
@@ -392,14 +417,13 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
           const response = await api.get(`/funds?accountId=${account._id}`);
           const data = response.data;
 
-          let availableBalance = 0;
-          if (data?.available) {
-            availableBalance = parseFloat(data.available) || 0;
-          } else if (data?.data) {
-            availableBalance = parseFloat(data.data.availableCash || data.data.net) || 0;
-          }
+          // /funds returns { funds: { availableBalance, totalBalance } } (formatFunds). Reading
+          // data.available / data.data.* always produced 0 for Upstox (TA-062).
+          const funds = data?.funds;
+          const availableBalance = parseFloat(funds?.availableBalance ?? data?.available ?? '') || 0;
+          const equity = parseFloat(funds?.totalBalance ?? '') || availableBalance;
 
-          const accountDetails = { equity: availableBalance, availableBalance };
+          const accountDetails = { equity, availableBalance };
           // Cache account details with longer TTL
           ACCOUNT_DETAILS_CACHE.set(accountCacheKey, { data: accountDetails, timestamp: Date.now() });
 
@@ -606,6 +630,7 @@ export const TradingDataProvider: React.FC<TradingDataProviderProps> = ({ childr
           symbol: p.symbol,
           size: toSafeNumber(p.quantity, 0),
           entryPrice: toSafeNumber(p.averagePrice, 0),
+          markPrice: toSafeNumber(p.lastPrice),
           pnl: toSafeNumber(p.pnl, 0),
           leverage: toSafeNumber(p.leverage, 1),
           liquidationPrice: toSafeNumber(p.liquidationPrice),

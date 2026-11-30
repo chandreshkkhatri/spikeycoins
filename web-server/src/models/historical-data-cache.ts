@@ -6,6 +6,9 @@ export interface ICandle extends Document {
   interval: string;
   marketType: string;
   timestamp: number; // candle open time in ms
+  // candle close time in ms. Only rows with closeTime are served: older rows may hold a
+  // frozen, still-forming candle (TA-043) and are refreshed by upsert when re-fetched.
+  closeTime?: number;
   open: number;
   high: number;
   low: number;
@@ -19,6 +22,7 @@ const CandleSchema = new Schema<ICandle>(
     interval: { type: String, required: true },
     marketType: { type: String, required: true },
     timestamp: { type: Number, required: true },
+    closeTime: { type: Number },
     open: { type: Number, required: true },
     high: { type: Number, required: true },
     low: { type: Number, required: true },

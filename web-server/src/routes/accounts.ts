@@ -8,6 +8,7 @@ import {
 import { requireAuth, requireAccountAccess, optionalAuth, AuthenticatedRequest } from "../lib/auth-middleware";
 import { demoAccountService } from "../lib/demo-account-service";
 import { asyncHandler } from "../lib/async-handler";
+import { routeParam } from "../lib/route-params";
 
 const router: Router = Router();
 
@@ -143,7 +144,7 @@ router.get(
 
 // Helper function for updating an account
 const handleUpdateAccount = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  const { id } = req.params;
+  const id = routeParam(req, "id");
 
   if (demoAccountService.isDemoAccountId(id)) {
     return res.status(403).json({ error: "Cannot modify demo account" });
@@ -195,7 +196,7 @@ router.delete(
   requireAuth,
   requireAccountAccess,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { id } = req.params;
+    const id = routeParam(req, "id");
 
     if (demoAccountService.isDemoAccountId(id)) {
       return res.status(403).json({ error: "Cannot delete demo account" });

@@ -42,7 +42,7 @@ export async function replaceResearchRevision(previous: IResearch, replacement: 
       revision: revision + 1, researchedAt: new Date(), updatedAt: new Date(),
     },
     $push: { inputSnapshotHistory: replacement.inputSnapshot },
-  }, { runValidators: true, new: true });
+  }, { runValidators: true, returnDocument: "after" });
   if (!updated) throw new Error('Research revision conflict; report was not replaced');
   return revision + 1;
 }

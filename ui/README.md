@@ -1,22 +1,25 @@
 # Spikey Coins - Frontend UI
 
-Modern React/Next.js frontend for the unified multi-broker trading platform. Built with Next.js 16 (App Router), React 19, Tailwind CSS, and Radix UI components.
+Next.js frontend for the unified multi-broker trading platform: Next.js 16 (App Router), React 19, Tailwind CSS 4 and Radix UI.
 
 ## Features
 
-- **Real-time Trading Dashboard**: Monitor positions, orders, and holdings across Zerodha Kite, Upstox, and Binance in a unified interface.
-- **Advanced Charting**: TradingView Lightweight Charts with 5-minute candlestick data and offline IndexedDB caching.
-- **Watchlist Management**: Create and manage symbol watchlists across multiple accounts and brokers.
-- **PWA Support**: Installable offline web app with IndexedDB candle cache for offline viewing.
-- **Responsive Design**: Mobile-friendly Tailwind CSS + Radix UI component library.
+- **Trading Terminal** (`/terminal`): watchlist, multi-timeframe charts, order book, order entry and positions/orders/history panel for Binance Futures. Upstox is partially supported (see BG-040).
+- **Portfolio & Trading**: positions, orders, holdings and funds across Upstox and Binance accounts.
+- **Market Watch**: market overview, gainers/losers and a screener (`/market-watch`).
+- **Journal**: trade history synced from Binance fills, with stats and charts.
+- **Trading Gym**: methodology trainer with replay sessions and TA drills (`/gym`).
+- **PWA**: installable, with an offline IndexedDB candle cache.
 
 ## Getting Started
+
+Requires Node 24 LTS (repo-root `.nvmrc`) and pnpm.
 
 ### Installation
 
 ```bash
 cd ui
-npm install
+pnpm install
 ```
 
 ### Environment Configuration
@@ -25,34 +28,34 @@ npm install
 cp .env.example .env
 ```
 
-Edit `.env` — set `NEXT_PUBLIC_API_URL` **only if the backend is non-local**. For local development (backend on the same host), omit it; the app proxies `/api` to the development backend.
+Set `NEXT_PUBLIC_API_URL` **only if the backend is non-local**. For local development the app proxies `/api` to the development backend.
 
 ```env
-# Local dev (backend on same host): omit or set to empty
+# Local dev (backend on same host): omit or leave empty
 # NEXT_PUBLIC_API_URL=
 
 # Staging/prod: point to your backend server
-NEXT_PUBLIC_API_URL=http://api.example.com
+NEXT_PUBLIC_API_URL=https://api.example.com
 
-# Dev server port (default 3000, but we override to 3020)
+# Dev server port (.env.example uses 3020; scripts/dev.mjs falls back to 3000)
 PORT=3020
 ```
 
 ### Development Server
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
-Opens at `http://localhost:3020` (configurable via `PORT` env var). Hot reload enabled via Next.js.
+Opens at `http://localhost:3020` (configurable via `PORT`). The dev server is launched through the `scripts/dev.mjs` wrapper, which sets up the environment and port.
 
-**Note:** The dev server is launched through a custom `scripts/dev.mjs` wrapper that sets up environment variables and port handling.
+> After upgrading Next.js, delete the git-ignored `.next/dev` folder once. Route types generated there by an older dev server can break `pnpm type-check`.
 
 ### Build & Production
 
 ```bash
-npm run build
-npm start
+pnpm build
+pnpm start
 ```
 
 ## Project Structure
@@ -60,88 +63,80 @@ npm start
 ```
 ui/
 ├── src/
-│   ├── app/                    # Next.js App Router (route groups)
-│   │   ├── (auth)/             # Auth flows (login, google callback)
-│   │   ├── (routes)/           # Main app routes
-│   │   │   ├── dashboard       # Portfolio overview
-│   │   │   ├── [accountId]/    # Account-specific views (positions, orders, etc.)
-│   │   │   └── ...
-│   │   └── (terminal)/         # Advanced trading terminal
-│   ├── components/             # Feature & UI components
-│   │   ├── layout/             # Nav, sidebar, modals
-│   │   ├── trading/            # Order placement, order management
-│   │   ├── positions, holdings, orders, watchlist, journal
-│   │   ├── accounts, notifications, funds, crypto
-│   │   └── ui/                 # Radix UI wrappers (button, dialog, select, etc.)
-│   ├── contexts/               # React Context API state
-│   │   ├── auth-context.ts     # User login state
-│   │   ├── account-context.ts  # Account selection & data
-│   │   └── trading-data.ts     # Live price streams, orders
+│   ├── app/                      # Next.js App Router
+│   │   ├── (auth)/               # login, OAuth callback
+│   │   └── (routes)/             # terminal, trading, portfolio, market-watch,
+│   │                             # journal, gym, brokers, settings, admin, command-center
+│   ├── components/               # Feature & UI components
+│   │   ├── watchlist/            # Terminal: Watchlist, TradingWindow, MultiTimeframeChart,
+│   │   │                         # MarketDepth, TradingPanelTabs, useWatchlist, trading-readiness
+│   │   ├── trading, positions, orders, holdings, funds, journal, gym, crypto
+│   │   ├── accounts, account-selector, layout, notifications
+│   │   └── ui/                   # Radix UI wrappers (button, dialog, select, …)
+│   ├── contexts/                 # auth-context, account-context, trading-data-context, theme-context
+│   ├── hooks/                    # useAccountCardData, useMediaQuery
 │   ├── lib/
-│   │   ├── api.ts              # Centralized axios client (token refresh, interceptors)
-│   │   ├── constants.ts        # App-wide constants
-│   │   └── utils.ts
-│   └── public/                 # Static assets, PWA manifest
-├── .env.example
-├── .env
+│   │   ├── api.ts                # Centralized axios client (token refresh, interceptors)
+│   │   ├── binance-websocket.ts  # Shared Binance ticker socket (reconnect + silence watchdog)
+│   │   ├── upstox-websocket.ts   # Upstox market-data feed client
+│   │   ├── chart-cache.ts        # IndexedDB candle cache
+│   │   └── format-utils.ts, constants.ts, …
+│   └── __tests__/                # Vitest setup, MSW handlers, render helpers
+├── e2e/                          # Playwright tests
+├── public/                       # Static assets, PWA service worker
 ├── next.config.ts
-├── tsconfig.json
-├── tailwind.config.ts
-├── package.json
-└── README.md
+├── postcss.config.mjs            # @tailwindcss/postcss
+└── package.json
 ```
+
+Tailwind 4 is configured CSS-first in `src/app/globals.css` (`@import "tailwindcss"` and `@theme`); there is no `tailwind.config.ts`.
 
 ## Key Technologies
 
-- **Framework**: Next.js 16 with App Router
-- **UI Library**: React 19.2.3, Radix UI
-- **Styling**: Tailwind CSS 3.4.19
-- **State**: React Context API (auth, accounts, trading data)
+- **Framework**: Next.js 16.4 with App Router, React 19.3
+- **Styling**: Tailwind CSS 4, Radix UI, Lucide React 1.x icons
+- **State**: React Context API (auth, accounts, trading data, theme)
 - **HTTP Client**: Axios with token refresh interceptor
-- **Charts**: TradingView Lightweight Charts 5.1.0
-- **Data Tables**: TanStack React Table 8.21.3
-- **Icons**: Lucide React
+- **Charts**: TradingView Lightweight Charts 5
+- **Data Tables**: TanStack React Table 8
+- **Language**: TypeScript 6
+- **Testing**: Vitest 3, Testing Library, jest-dom 8, MSW 2 (MSW 3 is blocked under jsdom); Playwright
 
 ## Architecture Notes
 
 ### Centralized API Client
-All API calls route through `src/lib/api.ts` — a single axios instance with:
+All API calls, including chart data, go through `src/lib/api.ts`, a single axios instance with:
 - Base URL proxying to `/api` (or `NEXT_PUBLIC_API_URL` for non-local backends)
-- Token refresh interceptor (401 → refresh token → retry)
-- Request queuing during token refresh to prevent race conditions
+- Bearer token from `localStorage`, plus a refresh interceptor (401 → refresh → retry)
+- Request queuing during token refresh to prevent races
+
+The only exception is the journal's Server-Sent Events stream, which uses `EventSource` with a `?token=` query parameter.
 
 ### State Management
-Three main Context providers:
-- **AuthContext** (`useAuth`): User login state, JWT token
-- **AccountContext** (`useAccount`): Active account selection, account list
-- **TradingDataContext** (`useTradingData`): Live price streams, order/position updates
-
-Components stabilize context references during background refreshes to avoid abort-and-restart cycles.
+- **AuthContext** (`useAuth`): user login state and tokens
+- **AccountContext** (`useAccount`): active account and account list. References stay stable during background refreshes.
+- **TradingDataContext** (`useTradingData`): positions, orders, funds and symbol rules for the selected account and active symbol. Each request is tagged with its scope; late responses for a previous account or symbol are dropped. After a mutation, use `refreshAll({ force: true })`. `dataScope` feeds the order form's readiness gate.
 
 ### Offline Support
-5-minute candlestick data is cached in IndexedDB. On reconnect, the app syncs any gaps via the backend. The PWA manifest enables home screen installation on mobile.
+Candles are cached in IndexedDB (`chart-cache.ts`). The PWA service worker enables home-screen installation.
 
 ## Development Workflow
 
-1. **Type Safety**: Before submitting, run type checks:
-   ```bash
-   npm run type-check  # or tsc --noEmit
-   ```
+```bash
+pnpm type-check   # tsc --noEmit
+pnpm test         # vitest run
+pnpm lint         # eslint (flat config: eslint-config-next)
+pnpm build        # next build: run for styling/routing/config changes
+pnpm test:e2e     # playwright
+```
 
-2. **Linting**:
-   ```bash
-   npm run lint
-   ```
+Add components in `src/components/<feature>/`, shared state in `src/contexts/`, and routes in `src/app/`. Ship fixes with a regression test, and mock the API shape the backend actually returns. See the [agent handbook](../AGENTS.md).
 
-3. **Create a feature**: Add components in `src/components/<feature>/`, context if needed in `src/contexts/`, and routes in `src/app/`.
+## Documentation
 
-4. **Testing**: Use Jest / Vitest (not yet set up, but encouraged for future PRs).
-
-## Documentation & Support
-
-- [Root README](../README.md) — Project overview, setup, features
-- [Backend API Reference](../web-server/README.md) — Endpoint documentation
-- [Architecture Guide](../docs/ARCHITECTURE.md) — System design, broker layer, WebSocket services
-- [Contributing Guidelines](../CONTRIBUTING.md) — Code standards, PR workflow
-
-For issues, check the [Roadmap](../docs/ROADMAP.md) and [Backlog](../docs/BACKLOG.md).
+- [Root README](../README.md): project overview and setup
+- [Agent handbook](../AGENTS.md): conventions
+- [Backend API Reference](../web-server/README.md)
+- [Architecture Guide](../docs/ARCHITECTURE.md): system design, Terminal data flow, WebSocket services
+- [Terminal audit](../docs/TERMINAL_AUDIT.md)
+- [Roadmap](../docs/ROADMAP.md) · [Backlog](../docs/BACKLOG.md)

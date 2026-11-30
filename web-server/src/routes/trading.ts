@@ -141,6 +141,10 @@ router.get(
             time: o.createTime,
             updateTime: o.updateTime,
             orderCategory: "conditional",
+            // Keep whole-position / reduce-only flags so the UI counts these stops as coverage
+            // and doesn't offer the full quantity for a duplicate SL/TP (TA-036)
+            closePosition: o.closePosition === true || o.closePosition === "true",
+            reduceOnly: o.reduceOnly === true || o.reduceOnly === "true",
             accountId: account._id,
             vendor: account.accountType,
           }));

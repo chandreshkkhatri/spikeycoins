@@ -234,7 +234,9 @@ export async function placeFuturesOrderWithRisk(
       );
     }
 
-    if (minNotional > 0) {
+    // Reduce-only orders are exempt from MIN_NOTIONAL on Binance ("-4164 ... unless you choose
+    // reduce only"); checking them here made dust positions impossible to close (TA-035).
+    if (minNotional > 0 && !reduceOnly) {
       let notionalPrice = roundedPrice || binanceOrderParams.price || 0;
 
       if (!notionalPrice && binanceOrderParams.type === "MARKET") {

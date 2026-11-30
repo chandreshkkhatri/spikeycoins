@@ -9,8 +9,8 @@
     "start": "NODE_OPTIONS='--max-old-space-size=460' node dist/server.js",
     "start:debug": "NODE_OPTIONS='--inspect=9229' node dist/server.js",
     "type-check": "tsc --noEmit",
-    "lint": "eslint src --ext .ts",
-    "lint:fix": "eslint src --ext .ts --fix",
+    "lint": "eslint src",
+    "lint:fix": "eslint src --fix",
     "test": "npx vitest run",
     "test:watch": "npx vitest"
   },
@@ -24,48 +24,54 @@
   "license": "ISC",
   "dependencies": {
     "@binance/connector": "^3.6.1",
-    "@google/genai": "^2.23.0",
-    "@types/compression": "^1.7.5",
-    "@types/cookie-parser": "^1.4.6",
-    "@types/cors": "^2.8.17",
-    "@types/express": "^4.17.21",
+    "@google/genai": "^2.32.0",
+    "@types/compression": "^1.8.1",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
     "@types/express-session": "^1.19.0",
-    "@types/morgan": "^1.9.9",
-    "@types/node": "^20.19.43",
-    "axios": "^1.18.1",
+    "@types/morgan": "^1.9.10",
+    "@types/node": "^24.19.4",
+    "axios": "^1.21.1",
     "bottleneck": "^2.19.5",
-    "compression": "^1.7.4",
-    "cookie-parser": "^1.4.6",
+    "compression": "^1.8.2",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
-    "dotenv": "^16.3.1",
-    "express": "^4.22.2",
+    "dotenv": "^16.6.1",
+    "express": "^5.3.0",
     "express-session": "^1.19.0",
-    "helmet": "^7.1.0",
-    "mongoose": "^8.24.1",
-    "morgan": "^1.11.0",
-    "node-cron": "^4.5.0",
-    "protobufjs": "^7.6.4",
-    "typescript": "^5.5.4",
-    "upstox-js-sdk": "^2.29.0",
+    "helmet": "^7.2.0",
+    "mongoose": "^9.13.1",
+    "morgan": "^1.12.1",
+    "node-cron": "^4.6.0",
+    "protobufjs": "^7.6.6",
+    "typescript": "~6.0.3",
+    "upstox-js-sdk": "^2.32.0",
+    "vitest": "^3.2.7",
     "web-push": "^3.6.7",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0",
-    "ws": "^8.21.0",
-    "vitest": "^3.0.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/web-push": "^3.6.4",
-    "@types/ws": "^8.18.1",
-    "@typescript-eslint/eslint-plugin": "^7.18.0",
-    "@typescript-eslint/parser": "^7.18.0",
-    "eslint": "^8.56.0",
-    "ts-node-dev": "^2.0.0"
+    "@types/ws": "^8.18.2",
+    "eslint": "^9.39.5",
+    "globals": "^17.14.0",
+    "ts-node-dev": "^2.0.0",
+    "typescript-eslint": "^8.74.0"
   },
   "optionalDependencies": {
     "bufferutil": "4.1.0",
     "utf-8-validate": "6.0.6"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@types/express": "^5.0.6"
+    }
   }
 }

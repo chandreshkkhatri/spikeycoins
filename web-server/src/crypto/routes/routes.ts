@@ -15,6 +15,7 @@ import MarketCapService from "../services/MarketCapService";
 import PriceHistoryService from "../services/PriceHistoryService";
 import DailyCandlestickService from "../services/DailyCandlestickService";
 import ResearchService from "../services/ResearchService";
+import { routeParam } from "../../lib/route-params";
 
 // Global client instance
 let binanceClient: BinanceClient | null = null;
@@ -131,7 +132,7 @@ export async function getCandlestickSummary(req: Request, res: Response): Promis
  */
 export async function getCandlestickData(req: Request, res: Response): Promise<void> {
   try {
-    const symbol = req.params.symbol?.toUpperCase();
+    const symbol = routeParam(req, "symbol").toUpperCase();
     
     if (!symbol) {
       res.status(400).json({
@@ -173,7 +174,7 @@ export async function getCandlestickData(req: Request, res: Response): Promise<v
  */
 export function getTickerBySymbol(req: Request, res: Response): void {
   try {
-    const symbol = req.params.symbol?.toUpperCase();
+    const symbol = routeParam(req, "symbol").toUpperCase();
     
     if (!symbol) {
       res.status(400).json({

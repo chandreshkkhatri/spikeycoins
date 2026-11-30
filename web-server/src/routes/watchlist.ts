@@ -9,6 +9,50 @@ import { demoAccountService } from "../lib/demo-account-service";
 
 const router: Router = Router();
 
+// --- Input validation (TA-074) ---------------------------------------------------------
+// Previously nothing was validated: a non-ObjectId watchlistId produced a 500 (CastError),
+// query-operator objects reached queries, and arbitrary client objects were stored.
+const MARKET_TYPE_RE = /^[a-z0-9-]{1,40}$/;
+// Exchange symbols, including Upstox names like "Nifty 50", "M&M", "NSE_EQ|INE002A01018"
+const SYMBOL_RE = /^[A-Za-z0-9 &._:|-]{1,64}$/;
+const MAX_SYMBOLS = 500;
+const SYMBOL_ITEM_FIELDS = ["name", "exchange", "token", "segment", "instrument_type", "isin"] as const;
+
+type SymbolItem = { symbol: string } & Partial<Record<(typeof SYMBOL_ITEM_FIELDS)[number], string>>;
+
+const isObjectIdString = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{24}$/i.test(v);
+
+/** Validate the common identifiers; returns an error message or null. */
+function invalidWatchlistInput(src: Record<string, unknown>): string | null {
+  if (src.accountId !== undefined && !(typeof src.accountId === "string" && src.accountId.length > 0 && src.accountId.length <= 64)) {
+    return "Invalid accountId";
+  }
+  if (src.watchlistId !== undefined && src.watchlistId !== null && src.watchlistId !== "" && !isObjectIdString(src.watchlistId)) {
+    return "Invalid watchlistId";
+  }
+  if (src.marketType !== undefined && !(typeof src.marketType === "string" && MARKET_TYPE_RE.test(src.marketType))) {
+    return "Invalid marketType";
+  }
+  if (src.symbol !== undefined && !(typeof src.symbol === "string" && SYMBOL_RE.test(src.symbol))) {
+    return "Invalid symbol";
+  }
+  return null;
+}
+
+/** Keep only a valid symbol and known string metadata fields from client input. */
+function sanitizeSymbolItem(raw: unknown): SymbolItem | null {
+  if (typeof raw === "string") return SYMBOL_RE.test(raw) ? { symbol: raw } : null;
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.symbol !== "string" || !SYMBOL_RE.test(obj.symbol)) return null;
+  const item: SymbolItem = { symbol: obj.symbol };
+  for (const field of SYMBOL_ITEM_FIELDS) {
+    const value = obj[field];
+    if (typeof value === "string" && value.length <= 128) item[field] = value;
+  }
+  return item;
+}
+
 async function checkAccountAccess(accountId: string, userId: string): Promise<boolean> {
   if (demoAccountService.isDemoAccountId(accountId)) {
     return true;
@@ -25,7 +69,9 @@ router.get(
   "/",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { accountId } = req.query;
+    const { accountId } = req.query as Record<string, string | undefined>;
+    const invalid = invalidWatchlistInput({ accountId });
+    if (invalid) return res.status(400).json({ error: invalid });
 
     if (accountId) {
       const hasAccess = await checkAccountAccess(accountId as string, userId);
@@ -60,6 +106,19 @@ router.post(
         error: "accountId, name, and marketType are required",
       });
     }
+    const invalid = invalidWatchlistInput({ accountId, marketType });
+    if (invalid) return res.status(400).json({ error: invalid });
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (!trimmedName || trimmedName.length > 50) {
+      return res.status(400).json({ error: "name must be 1-50 characters" });
+    }
+    if (symbols !== undefined && (!Array.isArray(symbols) || symbols.length > MAX_SYMBOLS)) {
+      return res.status(400).json({ error: `symbols must be an array of at most ${MAX_SYMBOLS}` });
+    }
+    const cleanSymbols = (symbols || []).map(sanitizeSymbolItem);
+    if (cleanSymbols.some((item: SymbolItem | null) => item === null)) {
+      return res.status(400).json({ error: "symbols contains an invalid entry" });
+    }
 
     const hasAccess = await checkAccountAccess(accountId as string, userId);
     if (!hasAccess) {
@@ -69,9 +128,9 @@ router.post(
     const watchlist = new Watchlist({
       userId,
       accountId,
-      name,
+      name: trimmedName,
       marketType,
-      symbols: symbols || [],
+      symbols: cleanSymbols,
       isDefault: false,
     });
 
@@ -89,7 +148,9 @@ router.get(
   "/symbols",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { watchlistId, accountId, marketType, noCreate } = req.query;
+    const { watchlistId, accountId, marketType, noCreate } = req.query as Record<string, string | undefined>;
+    const invalid = invalidWatchlistInput({ watchlistId, accountId, marketType });
+    if (invalid) return res.status(400).json({ error: invalid });
 
     if (accountId) {
       const hasAccess = await checkAccountAccess(accountId as string, userId);
@@ -194,6 +255,8 @@ router.post(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
     const { watchlistId, symbol, accountId, marketType, item } = req.body;
+    const invalid = invalidWatchlistInput({ watchlistId, accountId, marketType, symbol });
+    if (invalid) return res.status(400).json({ error: invalid });
 
     if (accountId) {
       const hasAccess = await checkAccountAccess(accountId as string, userId);
@@ -244,12 +307,8 @@ router.post(
       return res.status(403).json({ error: "Access denied" });
     }
 
-    // Build symbol object to store
-    const symbolObj: any = item?.symbol
-      ? item
-      : typeof symbol === "string"
-        ? { symbol }
-        : null;
+    // Build the symbol object to store (only validated, known fields)
+    const symbolObj = item !== undefined ? sanitizeSymbolItem(item) : sanitizeSymbolItem(symbol);
 
     if (!symbolObj || !symbolObj.symbol) {
       return res.status(400).json({ error: "symbol is required" });
@@ -285,7 +344,9 @@ router.delete(
   "/symbols",
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
-    const { watchlistId, symbol, accountId, marketType } = req.query;
+    const { watchlistId, symbol, accountId, marketType } = req.query as Record<string, string | undefined>;
+    const invalid = invalidWatchlistInput({ watchlistId, accountId, marketType, symbol });
+    if (invalid) return res.status(400).json({ error: invalid });
 
     if (accountId) {
       const hasAccess = await checkAccountAccess(accountId as string, userId);
@@ -349,6 +410,7 @@ router.delete(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const userId = req.user!.id;
     const { id } = req.params;
+    if (!isObjectIdString(id)) return res.status(400).json({ error: "Invalid watchlist id" });
 
     if (!id) {
       return res.status(400).json({ error: "Watchlist ID is required" });

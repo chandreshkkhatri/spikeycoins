@@ -8,12 +8,16 @@ vi.mock("./TradingWindow", () => ({
 }));
 
 const noop = () => {};
+const hookState = vi.hoisted(() => ({
+  loading: false,
+  watchlistItems: [] as Array<{ symbol: string; lastPrice: number }>,
+}));
 vi.mock("./useWatchlist", () => ({
   useWatchlist: () => ({
-    watchlistItems: [],
+    watchlistItems: hookState.watchlistItems,
     selectedSymbol: "BTCUSDT",
     setSelectedSymbol: noop,
-    loading: false,
+    loading: hookState.loading,
     error: null,
     setError: noop,
     watchlists: [],
@@ -99,5 +103,30 @@ describe("Watchlist layout", () => {
 
     act(() => setDesktop(false));
     expect(screen.getAllByTestId("trading-window")).toHaveLength(1);
+  });
+
+  // TA-024: reloads used to replace the whole terminal (and unmount the TradingWindow)
+  describe("loading states", () => {
+    afterEach(() => {
+      hookState.loading = false;
+      hookState.watchlistItems = [];
+    });
+
+    it("keeps the TradingWindow mounted while a watchlist reloads", () => {
+      stubViewport(true);
+      hookState.loading = true;
+      hookState.watchlistItems = [{ symbol: "BTCUSDT", lastPrice: 1 }];
+      render(<Watchlist accounts={[account]} selectedAccount={account} />);
+      expect(screen.getAllByTestId("trading-window")).toHaveLength(1);
+      expect(screen.getByRole("status", { name: "Loading watchlist" })).toBeInTheDocument();
+    });
+
+    it("shows the skeleton only when there is nothing to show yet", () => {
+      stubViewport(false);
+      hookState.loading = true;
+      hookState.watchlistItems = [];
+      render(<Watchlist accounts={[account]} selectedAccount={account} />);
+      expect(screen.queryByTestId("trading-window")).not.toBeInTheDocument();
+    });
   });
 });

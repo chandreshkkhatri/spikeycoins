@@ -16,10 +16,9 @@ export const handlers = [
         { symbol: "BTCUSDT" },
         { symbol: "ETHUSDT" }
       ],
-      watchlist: {
-        id: watchlistId || "watchlist-123",
-        name: "Default Watchlist"
-      },
+      // Real API shape: top-level watchlistId/watchlistName (TA-029)
+      watchlistId: watchlistId || "watchlist-123",
+      watchlistName: "Default Watchlist",
       watchlists: [
         {
           id: "watchlist-123",

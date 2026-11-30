@@ -97,11 +97,11 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
         {quickActions.map((action, i) => (
           <Link key={i} href={action.href} className="group relative block">
-            <div className="relative h-full overflow-hidden rounded-2xl border border-border/50 bg-card p-1 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-primary/50 hover:shadow-lg">
-              <div className="relative h-full rounded-xl bg-gradient-to-br from-muted/50 to-muted/10 p-6 dark:from-muted/10 dark:to-background">
-                <div className="mb-4 inline-flex rounded-xl bg-background p-3 shadow-sm ring-1 ring-border/50">
+            <div className="relative h-full overflow-hidden rounded-2xl border border-border/50 bg-card p-1 shadow-xs transition-all duration-300 hover:-translate-y-1 hover:border-primary/50 hover:shadow-lg">
+              <div className="relative h-full rounded-xl bg-linear-to-br from-muted/50 to-muted/10 p-6 dark:from-muted/10 dark:to-background">
+                <div className="mb-4 inline-flex rounded-xl bg-background p-3 shadow-xs ring-1 ring-border/50">
                   <div
-                    className={`absolute inset-0 rounded-xl bg-gradient-to-br ${action.gradient} opacity-10`}
+                    className={`absolute inset-0 rounded-xl bg-linear-to-br ${action.gradient} opacity-10`}
                   />
                   <action.icon className="h-6 w-6 text-foreground" />
                 </div>

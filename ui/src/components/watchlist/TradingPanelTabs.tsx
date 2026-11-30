@@ -34,6 +34,8 @@ interface Position {
   quantity: number;
   averagePrice: number;
   lastPrice: number;
+  /** Exchange mark price if known; SL/TP sanity checks use this, never the entry price */
+  markPrice?: number;
   pnl: number;
   pnlPercentage: number;
   side: "LONG" | "SHORT";
@@ -136,17 +138,23 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   const [accountEquity, setAccountEquity] = useState<number>(0);
 
   // State for close position inputs per symbol
+  // sourceQty = the position size the quantity was seeded from (to detect untouched inputs)
   const [closeInputs, setCloseInputs] = useState<
-    Record<string, { price: string; quantity: string }>
+    Record<string, { price: string; quantity: string; sourceQty?: number }>
   >({});
   const [activeQuantityInput, setActiveQuantityInput] = useState<string | null>(
     null
   );
   const [activePriceInput, setActivePriceInput] = useState<string | null>(null);
   const [closingPosition, setClosingPosition] = useState<string | null>(null);
+  // Order currently being cancelled (blocks double clicks and shows progress; TA-031)
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
   // Refs for price inputs to refocus after order book price is applied
   const priceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  // Key of the newest history request; older responses (e.g. for the previous account) are
+  // dropped instead of overwriting the current account's history (TA-034).
+  const latestHistoryRequestRef = useRef<string | null>(null);
 
   // Read config from localStorage
   const defaultRiskPercent = parseFloat(
@@ -334,25 +342,29 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     const priceNum = parseFloat(price);
     const posSide = position.side; // "LONG" or "SHORT"
 
-    // Quick validation
-    if (type === "SL") {
-      if (posSide === "LONG" && priceNum >= position.lastPrice) {
-        alert("For LONG position, Stop Loss must be below current price");
-        return;
-      }
-      if (posSide === "SHORT" && priceNum <= position.lastPrice) {
-        alert("For SHORT position, Stop Loss must be above current price");
-        return;
-      }
-    } else {
-      // TP
-      if (posSide === "LONG" && priceNum <= position.lastPrice) {
-        alert("For LONG position, Take Profit must be above current price");
-        return;
-      }
-      if (posSide === "SHORT" && priceNum >= position.lastPrice) {
-        alert("For SHORT position, Take Profit must be below current price");
-        return;
+    // Quick validation against the mark price. It used to compare against the *entry* price,
+    // which blocked moving a profitable LONG's stop to break-even and allowed stops that
+    // trigger immediately (TA-014). Without a mark price, the exchange is the validator.
+    const mark = position.markPrice;
+    if (mark !== undefined) {
+      if (type === "SL") {
+        if (posSide === "LONG" && priceNum >= mark) {
+          alert(`For LONG position, Stop Loss must be below the mark price (${mark})`);
+          return;
+        }
+        if (posSide === "SHORT" && priceNum <= mark) {
+          alert(`For SHORT position, Stop Loss must be above the mark price (${mark})`);
+          return;
+        }
+      } else {
+        if (posSide === "LONG" && priceNum <= mark) {
+          alert(`For LONG position, Take Profit must be above the mark price (${mark})`);
+          return;
+        }
+        if (posSide === "SHORT" && priceNum >= mark) {
+          alert(`For SHORT position, Take Profit must be below the mark price (${mark})`);
+          return;
+        }
       }
     }
 
@@ -400,7 +412,9 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
           symbol: p.symbol,
           quantity: Math.abs(p.size),
           averagePrice: p.entryPrice,
-          lastPrice: p.entryPrice, // Will be updated by WebSocket
+          // Mark price from the summary; entry price only as a display fallback (TA-014)
+          lastPrice: p.markPrice && p.markPrice > 0 ? p.markPrice : p.entryPrice,
+          markPrice: p.markPrice && p.markPrice > 0 ? p.markPrice : undefined,
           pnl: p.pnl || 0,
           pnlPercentage: 0,
           side: p.size > 0 ? "LONG" : "SHORT",
@@ -438,6 +452,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
     try {
       const cacheKey = `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`;
+      latestHistoryRequestRef.current = cacheKey;
       let promise = TABS_DATA_CACHE.get(cacheKey);
 
       if (!promise) {
@@ -474,6 +489,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
       }
 
       const result = await promise;
+      if (latestHistoryRequestRef.current !== cacheKey) return;
 
       if (result?.orderData?.success) {
         setHistoryHasMore((prev) => ({
@@ -547,11 +563,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
         setHistoryHasMore((prev) => ({ ...prev, trades: false }));
       }
     } catch (err: unknown) {
+      if (latestHistoryRequestRef.current !== `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`) return;
       const errorMessage =
         err instanceof Error ? err.message : "Failed to fetch data";
       setError(errorMessage);
     } finally {
-      setLoading(false);
+      if (latestHistoryRequestRef.current === `${selectedAccount._id}-history-${historyTimeframe}-${historyPage}`) {
+        setLoading(false);
+      }
     }
   }, [
     selectedAccount,
@@ -575,8 +594,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
   }, [fetchData, refreshTrigger, activeTab]);
 
   const handleCancelOrder = async (orderId: string, orderSymbol: string) => {
-    if (!selectedAccount) return;
+    if (!selectedAccount || cancellingOrderId) return;
+    if (!orderId) {
+      alert("This order has no id and can't be cancelled from here.");
+      return;
+    }
+    if (!confirm(`Cancel this ${orderSymbol} order?`)) return;
 
+    setCancellingOrderId(orderId);
     try {
       await api.delete(`/orders/${orderId}`, {
         data: {
@@ -592,6 +617,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
         `Failed to cancel order: ${e.response?.data?.details || e.response?.data?.error || e.message || "Unknown error"}`
       );
     } finally {
+      setCancellingOrderId(null);
       // Refresh either way so the list reflects the exchange, not our assumption
       fetchData({ force: true });
     }
@@ -641,15 +667,21 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
   // Initialize close inputs when positions change
   useEffect(() => {
-    const newInputs: Record<string, { price: string; quantity: string }> = {};
+    const newInputs: Record<string, { price: string; quantity: string; sourceQty?: number }> = {};
     positions.forEach((pos) => {
-      if (!closeInputs[pos.symbol]) {
+      const existing = closeInputs[pos.symbol];
+      // Re-seed an untouched quantity when the position size changes (added to, partially
+      // closed, reopened): a stale size silently turned "close full" into a partial (TA-032).
+      const untouched =
+        existing?.sourceQty !== undefined && existing.quantity === String(existing.sourceQty);
+      if (!existing || (untouched && existing.sourceQty !== pos.quantity)) {
         newInputs[pos.symbol] = {
-          price: formatPrice(pos.lastPrice),
+          price: existing?.price || formatPrice(pos.lastPrice),
           quantity: String(pos.quantity),
+          sourceQty: pos.quantity,
         };
       } else {
-        newInputs[pos.symbol] = closeInputs[pos.symbol];
+        newInputs[pos.symbol] = existing;
       }
     });
     if (Object.keys(newInputs).length > 0) {
@@ -718,10 +750,14 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
     const inputs = closeInputs[posSymbol];
     if (!inputs) return;
 
-    const quantity = parseFloat(inputs.quantity);
+    let quantity = parseFloat(inputs.quantity);
     if (isNaN(quantity) || quantity <= 0) {
       alert("Please enter a valid quantity");
       return;
+    }
+    if (quantity > position.quantity) {
+      alert(`Quantity exceeds the position size (${position.quantity}); closing the full position instead.`);
+      quantity = position.quantity;
     }
 
     if (orderType === "LIMIT") {
@@ -780,40 +816,48 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
 
     setClosingPosition("all");
 
+    // Try every position and report the outcome per symbol. Stopping at the first failure
+    // left the rest open and didn't say which ones had already closed (TA-033).
+    const closed: string[] = [];
+    const failed: string[] = [];
     try {
-      // Close all positions sequentially
       for (const position of positions) {
         const closeSide = position.side === "LONG" ? "SELL" : "BUY";
-
-        await api.post("/orders/place", {
-          accountId: selectedAccount._id,
-          symbol: position.symbol,
-          side: closeSide,
-          type: "MARKET",
-          quantity: position.quantity,
-          reduceOnly: true,
-        });
+        try {
+          await api.post("/orders/place", {
+            accountId: selectedAccount._id,
+            symbol: position.symbol,
+            side: closeSide,
+            type: "MARKET",
+            quantity: position.quantity,
+            reduceOnly: true,
+          });
+          closed.push(position.symbol);
+        } catch (err: unknown) {
+          console.error(`Failed to close ${position.symbol}:`, err);
+          const e = err as { response?: { data?: { error?: string; details?: string } }; message?: string };
+          failed.push(`${position.symbol} (${e.response?.data?.details || e.response?.data?.error || e.message || "unknown error"})`);
+        }
       }
-
-    } catch (err: any) {
-      console.error("Failed to close all positions:", err);
-      alert(
-        err.response?.data?.error ||
-        err.message ||
-        "Failed to close all positions"
-      );
+      if (failed.length > 0) {
+        alert(
+          `Closed ${closed.length} of ${positions.length} positions.` +
+            (closed.length ? `\nClosed: ${closed.join(", ")}` : "") +
+            `\nFailed: ${failed.join("; ")}`
+        );
+      }
     } finally {
       setClosingPosition(null);
-      // Refresh even on failure: some positions may already be closed
+      // Refresh either way: some positions may have closed
       fetchData({ force: true });
     }
   };
 
   return (
-    <div className="w-full bg-card rounded-md border shadow-sm">
+    <div className="w-full bg-card rounded-md border shadow-xs">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <div className="flex items-center justify-between px-2 border-b overflow-x-auto">
-          <TabsList className="h-12 bg-transparent p-0 rounded-none flex-shrink-0">
+          <TabsList className="h-12 bg-transparent p-0 rounded-none shrink-0">
             <TabsTrigger
               value="positions"
               className="data-[state=active]:bg-transparent data-[state=active]:border-b-2 data-[state=active]:border-primary rounded-none px-4 py-2 text-base"
@@ -894,7 +938,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                       <Button
                         variant="destructive"
                         size="sm"
-                        className="h-8 text-sm px-3 shadow-sm hover:brightness-110 transition-all"
+                        className="h-8 text-sm px-3 shadow-xs hover:brightness-110 transition-all"
                         onClick={handleCloseAllPositions}
                         disabled={closingPosition !== null}
                       >
@@ -1148,7 +1192,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           <Button
                             variant="destructive"
                             size="sm"
-                            className="h-8 text-sm px-3 shadow-sm hover:brightness-110 transition-all"
+                            className="h-8 text-sm px-3 shadow-xs hover:brightness-110 transition-all"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleClosePosition(pos.symbol, "MARKET");
@@ -1160,7 +1204,7 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-8 text-sm px-3 border-orange-500 text-orange-500 hover:bg-orange-500 hover:text-white shadow-sm transition-all"
+                            className="h-8 text-sm px-3 border-orange-500 text-orange-500 hover:bg-orange-500 hover:text-white shadow-xs transition-all"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleClosePosition(pos.symbol, "LIMIT");
@@ -1257,6 +1301,8 @@ const TradingPanelTabs = memo(function TradingPanelTabs({
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          aria-label={`Cancel ${order.symbol} order`}
+                          disabled={cancellingOrderId !== null}
                           onClick={() =>
                             handleCancelOrder(order.id, order.symbol)
                           }

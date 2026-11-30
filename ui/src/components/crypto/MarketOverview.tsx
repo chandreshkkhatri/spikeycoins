@@ -141,7 +141,7 @@ export default function MarketOverview() {
         <h2 className="text-lg font-semibold mb-3 text-foreground">Market Overview</h2>
         <div className="flex gap-3 overflow-x-auto pb-2">
           {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="flex-shrink-0 bg-muted rounded-lg p-3 min-w-[140px] animate-pulse">
+            <div key={index} className="shrink-0 bg-muted rounded-lg p-3 min-w-[140px] animate-pulse">
               <div className="h-4 bg-muted-foreground/20 rounded mb-2" />
               <div className="h-6 bg-muted-foreground/20 rounded mb-1" />
               <div className="h-3 bg-muted-foreground/20 rounded" />
@@ -206,7 +206,7 @@ export default function MarketOverview() {
 
       <div className="flex gap-3 overflow-x-auto pb-2">
         {bitcoin_dominance ? (
-          <div className="flex-shrink-0 bg-orange-50 dark:bg-orange-950/30 rounded-lg p-3 min-w-[160px] border border-orange-200 dark:border-orange-800">
+          <div className="shrink-0 bg-orange-50 dark:bg-orange-950/30 rounded-lg p-3 min-w-[160px] border border-orange-200 dark:border-orange-800">
             <div className="flex items-center justify-between mb-1">
               <span className="font-medium text-sm text-orange-900 dark:text-orange-200">BTC DOM</span>
               {bitcoin_dominance.change_24h !== null && (
@@ -225,7 +225,7 @@ export default function MarketOverview() {
             </div>
           </div>
         ) : (
-          <div className="flex-shrink-0 rounded-lg border border-dashed border-border p-3 min-w-[180px] text-muted-foreground">
+          <div className="shrink-0 rounded-lg border border-dashed border-border p-3 min-w-[180px] text-muted-foreground">
             <div className="font-medium text-sm">BTC dominance</div>
             <div className="mt-2 text-xs">Verified data unavailable</div>
           </div>
@@ -236,7 +236,7 @@ export default function MarketOverview() {
             type="button"
             key={crypto.symbol}
             onClick={() => router.push(`${PAGE_ROUTES.CRYPTO_SCREENER}?symbol=${crypto.symbol}USDT&timeframe=24h`)}
-            className="text-left flex-shrink-0 bg-muted/50 rounded-lg p-3 min-w-[140px] hover:bg-muted transition-colors"
+            className="text-left shrink-0 bg-muted/50 rounded-lg p-3 min-w-[140px] hover:bg-muted transition-colors"
           >
             <div className="flex items-center justify-between mb-1">
               <span className="font-medium text-sm text-foreground">{crypto.symbol}</span>
@@ -255,7 +255,7 @@ export default function MarketOverview() {
         ))}
 
         {cryptocurrencies.length === 0 && (
-          <div className="flex-shrink-0 rounded-lg border border-dashed border-border p-3 min-w-[220px] text-muted-foreground">
+          <div className="shrink-0 rounded-lg border border-dashed border-border p-3 min-w-[220px] text-muted-foreground">
             <div className="font-medium text-sm">Major-coin prices</div>
             <div className="mt-2 text-xs">Verified Binance data unavailable</div>
           </div>

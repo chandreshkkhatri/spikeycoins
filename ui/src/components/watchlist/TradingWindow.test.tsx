@@ -390,7 +390,9 @@ describe("TradingWindow", () => {
 
     await waitFor(() => {
       expect(quantityInput.value).toBe("");
-      expect(priceInput.value).toBe("20000");
+      // Reset uses currentPrice.toFixed(<tick decimals>) with tick 0.01. user-event < 14.6.13
+      // reported a stale UI value ("20000") here instead of the DOM value.
+      expect(priceInput.value).toBe("20000.00");
       expect(stopLossInput.value).toBe("");
       expect(takeProfitInput.value).toBe("");
     });
@@ -692,5 +694,38 @@ describe("validateSlTpSides", () => {
     expect(
       validateSlTpSides({ ...base, side: "BUY", stopLoss: "95", entryPrice: 0 })
     ).toMatch(/Live price unavailable/);
+  });
+});
+
+describe("TradingWindow order types and reduce-only (TA-015 / TA-018)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    postSpy.mockReset();
+    localStorage.clear();
+    resetMockTradingData();
+  });
+
+  it("only offers order types the form can actually submit", () => {
+    seedManualOrderEntry();
+    renderTradingWindow();
+    const typeSelect = screen.getByDisplayValue("Limit") as HTMLSelectElement;
+    expect(Array.from(typeSelect.options).map((o) => o.value)).toEqual(["MARKET", "LIMIT"]);
+  });
+
+  it("submits a reduce-only order without a stop loss and without attaching SL/TP", async () => {
+    const user = userEvent.setup();
+    postSpy.mockResolvedValueOnce({ data: { success: true } });
+    seedManualOrderEntry();
+    renderTradingWindow();
+
+    await fillManualLimitOrder(user, { quantity: "0.005", price: "20000", stopLoss: "" });
+    await user.click(screen.getByLabelText("Yes"));
+    await user.click(screen.getByRole("button", { name: /buy btcusdt/i }));
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+    const payload = postSpy.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).toMatchObject({ reduceOnly: true, quantity: 0.005 });
+    expect(payload).not.toHaveProperty("stopLoss");
+    expect(payload).not.toHaveProperty("takeProfit");
   });
 });

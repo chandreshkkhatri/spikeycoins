@@ -288,7 +288,7 @@ export default function JournalPage() {
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight">
             Performance{" "}
-            <span className="bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
+            <span className="bg-linear-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
               Review
             </span>
           </h1>
@@ -306,7 +306,7 @@ export default function JournalPage() {
                 }}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
                   period === p.value
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >

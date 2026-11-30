@@ -4,9 +4,11 @@ import { IAccount, getAccountById } from "../models/account";
 import { demoAccountService } from "./demo-account-service";
 import { IUser } from "../models/user";
 import RefreshToken from "../models/refresh-token";
+import { isEventStreamRequest, requiredSecret } from "./secrets";
 
-// JWT implementation without external dependencies
-const JWT_SECRET = process.env.JWT_SECRET || "spikey-coins-jwt-secret-change-in-production";
+// JWT implementation without external dependencies.
+// No committed fallback in production: a known secret lets anyone forge tokens (TA-072).
+const JWT_SECRET = requiredSecret("JWT_SECRET", "spikey-coins-jwt-secret-change-in-production");
 const JWT_EXPIRY_SECONDS = 30 * 60; // 30 minutes
 
 export interface JWTPayload {
@@ -81,9 +83,11 @@ export function verifyToken(token: string): JWTPayload | null {
 
     const [headerEncoded, payloadEncoded, signature] = parts;
     
-    // Verify signature
-    const expectedSignature = sign(`${headerEncoded}.${payloadEncoded}`);
-    if (signature !== expectedSignature) return null;
+    // Verify signature in constant time so response timing doesn't leak how many leading
+    // characters of a forged signature were correct (TA-072).
+    const expected = Buffer.from(sign(`${headerEncoded}.${payloadEncoded}`));
+    const actual = Buffer.from(signature);
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
 
     // Decode and parse payload
     const payload: JWTPayload = JSON.parse(base64urlDecode(payloadEncoded));
@@ -98,7 +102,7 @@ export function verifyToken(token: string): JWTPayload | null {
   }
 }
 
-// Auth middleware - requires valid JWT (via Bearer header or ?token= query param for SSE)
+// Auth middleware - requires valid JWT (Bearer header; ?token= is accepted only on SSE requests)
 export function requireAuth(
   req: AuthenticatedRequest,
   res: Response,
@@ -109,7 +113,12 @@ export function requireAuth(
 
   if (authHeader && authHeader.startsWith("Bearer ")) {
     token = authHeader.substring(7);
-  } else if (typeof req.query.token === "string" && req.query.token) {
+  } else if (
+    // ?token= only for EventSource (SSE), which can't send headers; see isEventStreamRequest
+    isEventStreamRequest(req.headers.accept) &&
+    typeof req.query.token === "string" &&
+    req.query.token
+  ) {
     token = req.query.token;
   }
 
@@ -144,7 +153,12 @@ export function optionalAuth(
 
   if (authHeader && authHeader.startsWith("Bearer ")) {
     token = authHeader.substring(7);
-  } else if (typeof req.query.token === "string" && req.query.token) {
+  } else if (
+    // ?token= only for EventSource (SSE), which can't send headers; see isEventStreamRequest
+    isEventStreamRequest(req.headers.accept) &&
+    typeof req.query.token === "string" &&
+    req.query.token
+  ) {
     token = req.query.token;
   }
 
@@ -174,7 +188,7 @@ export async function requireAccountAccess(
   next: NextFunction
 ): Promise<void> {
   try {
-    const accountId = (req.query.accountId || req.body.accountId || req.params.accountId || req.params.id) as string;
+    const accountId = (req.query.accountId || req.body?.accountId || req.params.accountId || req.params.id) as string;
 
     if (!accountId) {
       res.status(400).json({ error: "accountId is required" });

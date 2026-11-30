@@ -2,7 +2,7 @@ import { Router, Response } from "express";
 import { getAccountById } from "../models/account";
 import { demoAccountService } from "../lib/demo-account-service";
 import axios, { AxiosRequestConfig } from "axios";
-import HistoricalDataCache from "../models/historical-data-cache";
+import { BinanceKline, readCoveredCandles, saveClosedKlines } from "../lib/candle-cache";
 import { optionalAuth, AuthenticatedRequest } from "../lib/auth-middleware";
 import { asyncHandler } from "../lib/async-handler";
 import { BrokerFactory } from "../lib/broker-factory";
@@ -10,8 +10,37 @@ import { UpstoxCandle } from "../lib/upstox-types";
 
 const router: Router = Router();
 
+/**
+ * Map a chart interval to an Upstox v2 historical interval (1minute, 30minute, day, week,
+ * month), using the closest *lower* granularity when there's no exact match.
+ * Case matters: "1M" is a month and "1m" a minute. Lower-casing first sent monthly charts
+ * 1-minute candles (TA-064).
+ */
+export function mapUpstoxInterval(interval: string): { upstoxInterval: string; intervalMismatch: boolean } {
+  if (interval === "1M" || interval.toLowerCase() === "month") {
+    return { upstoxInterval: "month", intervalMismatch: false };
+  }
+  const i = interval.toLowerCase();
+  if (i === "1m" || i === "1minute") return { upstoxInterval: "1minute", intervalMismatch: false };
+  if (i === "5m" || i === "15m") return { upstoxInterval: "1minute", intervalMismatch: true };
+  if (i === "30m" || i === "30minute") return { upstoxInterval: "30minute", intervalMismatch: false };
+  if (i === "1h" || i === "2h" || i === "60m") return { upstoxInterval: "30minute", intervalMismatch: true };
+  if (i === "4h" || i === "6h" || i === "8h" || i === "12h") return { upstoxInterval: "day", intervalMismatch: true };
+  if (i === "1d" || i === "day") return { upstoxInterval: "day", intervalMismatch: false };
+  if (i === "3d") return { upstoxInterval: "day", intervalMismatch: true };
+  if (i === "1w" || i === "week") return { upstoxInterval: "week", intervalMismatch: false };
+  return { upstoxInterval: "day", intervalMismatch: true };
+}
+
+/** ISO date/time → Upstox `YYYY-MM-DD`; undefined for missing or invalid input. */
+export function toUpstoxDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return undefined;
+  return new Date(time).toISOString().split("T")[0];
+}
+
 // Helper function for retrying requests
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fetchWithRetry = async (
   url: string,
   config: AxiosRequestConfig,
@@ -139,87 +168,38 @@ router.get(
       const startTime = fromDate ? new Date(fromDate as string).getTime() : 0;
       const endTime = toDate ? new Date(toDate as string).getTime() : Date.now();
 
-      // Query for existing cached candles in the requested range
-      let cachedCandles: any[] = [];
+      // Testnet candles must never mix with mainnet ones (TA-052)
+      const cacheKey = {
+        symbol: symbolUpper,
+        interval: binanceInterval,
+        marketType: isTestnet ? `${tradingSegment}-testnet` : tradingSegment,
+      };
+
+      // Serve from cache only when it provably covers the request (closed, contiguous,
+      // edges covered). Anything touching the live candle goes to Binance (TA-043/044).
       try {
-        cachedCandles = await HistoricalDataCache.find({
-          symbol: symbolUpper,
-          interval: binanceInterval,
-          marketType: tradingSegment,
-          timestamp: { $gte: startTime, $lte: endTime },
-        })
-          .sort({ timestamp: 1 })
-          .lean();
-
-        if (cachedCandles.length > 0) {
-          console.log(
-            `Found ${cachedCandles.length} cached candles for ${symbolUpper} ${binanceInterval}`
-          );
-        }
-      } catch (cacheErr) {
-        console.warn("Cache lookup failed:", cacheErr);
-      }
-
-      // Convert cached candles to response format
-      const cachedData = cachedCandles.map((c) => ({
-        date: new Date(c.timestamp).toISOString(),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-      }));
-
-      // Helper to parse interval to milliseconds for gap detection
-      const parseIntervalMs = (int: string): number => {
-        const match = int.match(/^(\d+)([mhHdwM])$/);
-        if (!match) return 0;
-        const val = parseInt(match[1], 10);
-        const unit = match[2];
-        switch (unit) {
-          case "m": return val * 60 * 1000;
-          case "h":
-          case "H": return val * 60 * 60 * 1000;
-          case "d": return val * 24 * 60 * 60 * 1000;
-          case "w": return val * 7 * 24 * 60 * 60 * 1000;
-          case "M": return val * 30 * 24 * 60 * 60 * 1000;
-          default: return 0;
-        }
-      };
-
-      // Check for gaps in cached data
-      const hasGaps = (candles: any[], intervalMs: number): boolean => {
-        if (candles.length < 2 || intervalMs === 0) return false;
-        // Allow 10% tolerance for interval variations
-        const maxAllowedGap = intervalMs * 1.5;
-        for (let i = 1; i < candles.length; i++) {
-          const gap = candles[i].timestamp - candles[i - 1].timestamp;
-          if (gap > maxAllowedGap) {
-            return true;
-          }
-        }
-        return false;
-      };
-
-      const intervalMs = parseIntervalMs(binanceInterval);
-      const cacheHasGaps = hasGaps(cachedCandles, intervalMs);
-
-      // If we have cached data and it seems complete (no gaps), return it
-      if (cachedCandles.length > 0 && !cacheHasGaps) {
-        // Check if we need to fetch more recent data (endTime is close to now)
-        const latestCachedTime =
-          cachedCandles[cachedCandles.length - 1].timestamp;
-        const fiveMinutesAgo = Date.now() - 5 * 60 * 1000;
-
-        // If latest cached candle is recent enough, return cached data
-        if (latestCachedTime >= fiveMinutesAgo || endTime < fiveMinutesAgo) {
+        const cachedCandles = await readCoveredCandles(cacheKey, {
+          startTime: fromDate ? startTime : undefined,
+          endTime,
+          limit: 1000,
+        });
+        if (cachedCandles) {
           return res.json({
             success: true,
-            data: cachedData,
+            data: cachedCandles.map((c) => ({
+              date: new Date(c.timestamp).toISOString(),
+              open: c.open,
+              high: c.high,
+              low: c.low,
+              close: c.close,
+              volume: c.volume,
+            })),
             accountType: "binance",
             cached: true,
           });
         }
+      } catch (cacheErr) {
+        console.warn("Cache lookup failed:", cacheErr);
       }
 
       try {
@@ -264,28 +244,10 @@ router.get(
           volume: parseFloat(candle[5]),
         }));
 
-        // Save individual candles to cache - use insertMany with ordered:false to ignore duplicates
-        const candlesToInsert = response.data.map((candle: any[]) => ({
-          symbol: symbolUpper,
-          interval: binanceInterval,
-          marketType: tradingSegment,
-          timestamp: candle[0], // openTime in ms
-          open: parseFloat(candle[1]),
-          high: parseFloat(candle[2]),
-          low: parseFloat(candle[3]),
-          close: parseFloat(candle[4]),
-          volume: parseFloat(candle[5]),
-        }));
-
-        // Insert candles, ignoring duplicates (ordered: false continues on error)
-        HistoricalDataCache.insertMany(candlesToInsert, { ordered: false }).catch(
-          (err) => {
-            // Ignore duplicate key errors (code 11000), log others
-            if (err.code !== 11000 && !err.message?.includes("duplicate key")) {
-              console.warn("Cache save failed:", err.message);
-            }
-          }
-        );
+        // Cache closed candles only (upsert, so earlier frozen rows are corrected)
+        saveClosedKlines(cacheKey, response.data as BinanceKline[]).catch((err) => {
+          console.warn("Cache save failed:", err instanceof Error ? err.message : err);
+        });
 
         return res.json({
           success: true,
@@ -453,62 +415,21 @@ router.get(
       // Upstox only supports: 1minute, 30minute, day, week, month
       // Strategy: Use the closest LOWER interval to avoid data loss
       // Note: Frontend may receive more granular data than requested
-      const intervalStr = (interval as string).toLowerCase();
-      let upstoxInterval: string;
-      let intervalMismatch = false;
-
-      if (intervalStr === "1m" || intervalStr === "1minute") {
-        upstoxInterval = "1minute";
-      } else if (
-        intervalStr === "5m" ||
-        intervalStr === "15m"
-      ) {
-        // Use 1minute for sub-30m intervals (more granular than requested)
-        upstoxInterval = "1minute";
-        intervalMismatch = true;
-      } else if (intervalStr === "30m" || intervalStr === "30minute") {
-        upstoxInterval = "30minute";
-      } else if (
-        intervalStr === "1h" ||
-        intervalStr === "2h" ||
-        intervalStr === "60m"
-      ) {
-        // Use 30minute for hourly intervals (closest lower interval)
-        upstoxInterval = "30minute";
-        intervalMismatch = true;
-      } else if (
-        intervalStr === "4h" ||
-        intervalStr === "6h" ||
-        intervalStr === "8h" ||
-        intervalStr === "12h"
-      ) {
-        // For multi-hour intervals, day is often more practical than many 30m candles
-        // but 30minute gives more precision - use day for 4h+ as compromise
-        upstoxInterval = "day";
-        intervalMismatch = true;
-      } else if (intervalStr === "1d" || intervalStr === "day") {
-        upstoxInterval = "day";
-      } else if (intervalStr === "3d") {
-        upstoxInterval = "day";
-        intervalMismatch = true;
-      } else if (intervalStr === "1w" || intervalStr === "week") {
-        upstoxInterval = "week";
-      } else if (
-        intervalStr === "1m" ||
-        intervalStr.toLowerCase() === "month"
-      ) {
-        upstoxInterval = "month";
-      } else {
-        upstoxInterval = "day"; // default fallback
-        intervalMismatch = true;
-      }
+      const { upstoxInterval, intervalMismatch } = mapUpstoxInterval(interval as string);
 
       const upstoxClient = BrokerFactory.getUpstoxClient(account);
+      // The Upstox historical API takes YYYY-MM-DD path segments; the chart sends full ISO
+      // timestamps for history paging, which produced invalid URLs (TA-064).
+      const upstoxTo = toUpstoxDate(toDate as string | undefined) ?? toUpstoxDate(new Date().toISOString())!;
+      const upstoxFrom = toUpstoxDate(fromDate as string | undefined);
+      if ((toDate && !toUpstoxDate(toDate as string)) || (fromDate && !upstoxFrom)) {
+        return res.status(400).json({ error: "Invalid fromDate/toDate" });
+      }
       const rawCandles = await upstoxClient.getHistoricalData(
         resolvedInstrumentToken,
         upstoxInterval,
-        (toDate as string) || new Date().toISOString().split("T")[0],
-        fromDate as string,
+        upstoxTo,
+        upstoxFrom,
       );
 
       // Transform Upstox candle format to standard format

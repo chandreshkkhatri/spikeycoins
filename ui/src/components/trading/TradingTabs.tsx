@@ -177,19 +177,19 @@ export default function TradingTabs({
             <>
               {/* Portfolio Summary Cards */}
               <div className="grid grid-cols-4 gap-4 mb-4">
-                <div className="bg-gradient-to-r from-blue-500 to-blue-600 text-white p-4 rounded-lg">
+                <div className="bg-linear-to-r from-blue-500 to-blue-600 text-white p-4 rounded-lg">
                   <div className="text-xs opacity-90 mb-1">Current Value</div>
                   <div className="text-lg font-bold">₹2,05,000</div>
                 </div>
-                <div className="bg-gradient-to-r from-gray-500 to-gray-600 text-white p-4 rounded-lg">
+                <div className="bg-linear-to-r from-gray-500 to-gray-600 text-white p-4 rounded-lg">
                   <div className="text-xs opacity-90 mb-1">Total Investment</div>
                   <div className="text-lg font-bold">₹1,82,500</div>
                 </div>
-                <div className="bg-gradient-to-r from-green-500 to-green-600 text-white p-4 rounded-lg">
+                <div className="bg-linear-to-r from-green-500 to-green-600 text-white p-4 rounded-lg">
                   <div className="text-xs opacity-90 mb-1">Total P&L</div>
                   <div className="text-lg font-bold">+₹22,500</div>
                 </div>
-                <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 text-white p-4 rounded-lg">
+                <div className="bg-linear-to-r from-emerald-500 to-emerald-600 text-white p-4 rounded-lg">
                   <div className="text-xs opacity-90 mb-1">Total P&L %</div>
                   <div className="text-lg font-bold">+12.33%</div>
                 </div>

@@ -131,7 +131,7 @@ export default function EditAccountModal({
               className={`
                 w-full px-3 py-2 border rounded-md bg-background
                 ${errors.accountName ? "border-destructive" : "border-input"}
-                focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring
+                focus:outline-hidden focus:ring-2 focus:ring-ring focus:border-ring
               `}
             />
             {errors.accountName && (
@@ -152,7 +152,7 @@ export default function EditAccountModal({
               className={`
                 w-full px-3 py-2 border rounded-md bg-background
                 ${errors.apiKey ? "border-destructive" : "border-input"}
-                focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring
+                focus:outline-hidden focus:ring-2 focus:ring-ring focus:border-ring
               `}
             />
             {errors.apiKey && (
@@ -173,7 +173,7 @@ export default function EditAccountModal({
               value={formData.apiSecret}
               onChange={(e) => handleChange("apiSecret", e.target.value)}
               placeholder="Enter new API Secret to update"
-              className="w-full px-3 py-2 border border-input rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+              className="w-full px-3 py-2 border border-input rounded-md bg-background focus:outline-hidden focus:ring-2 focus:ring-ring focus:border-ring"
             />
             <p className="text-muted-foreground text-xs mt-1">
               For security, the current API Secret is not shown. Enter a new one
