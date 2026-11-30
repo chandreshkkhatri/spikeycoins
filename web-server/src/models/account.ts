@@ -1,5 +1,5 @@
 import connectDB from "../lib/mongodb";
-import { encrypt, decrypt } from "../lib/encryption";
+import { encrypt, decrypt, isEncrypted } from "../lib/encryption";
 import mongoose from "mongoose";
 
 export interface IAccount {
@@ -86,10 +86,10 @@ accountSchema.index(
 // Pre-save middleware: encrypt apiKey and apiSecret before saving.
 // (No `next` parameter: Mongoose 9 removed callback-style pre middleware.)
 accountSchema.pre('save', function () {
-  if (this.isModified('apiKey') && this.apiKey && !this.apiKey.includes(':')) {
+  if (this.isModified('apiKey') && this.apiKey && !isEncrypted(this.apiKey)) {
     this.apiKey = encrypt(this.apiKey);
   }
-  if (this.isModified('apiSecret') && this.apiSecret && !this.apiSecret.includes(':')) {
+  if (this.isModified('apiSecret') && this.apiSecret && !isEncrypted(this.apiSecret)) {
     this.apiSecret = encrypt(this.apiSecret);
   }
 });
@@ -101,7 +101,7 @@ function encryptCredentialFields(target: Record<string, unknown> | undefined): v
   if (!target) return;
   for (const field of CREDENTIAL_FIELDS) {
     const value = target[field];
-    if (typeof value === 'string' && value && !value.includes(':')) {
+    if (typeof value === 'string' && value && !isEncrypted(value)) {
       target[field] = encrypt(value);
     }
   }
@@ -121,14 +121,14 @@ accountSchema.pre(['findOneAndUpdate', 'updateOne', 'updateMany'], function () {
 // Post-retrieval middleware: decrypt apiKey and apiSecret after finding
 accountSchema.post('find', function (docs: any[]) {
   docs.forEach((doc: any) => {
-    if (doc && doc.apiKey && doc.apiKey.includes(':')) {
+    if (doc && doc.apiKey && isEncrypted(doc.apiKey)) {
       try {
         doc.apiKey = decrypt(doc.apiKey);
       } catch (error) {
         console.error('Failed to decrypt apiKey:', error);
       }
     }
-    if (doc && doc.apiSecret && doc.apiSecret.includes(':')) {
+    if (doc && doc.apiSecret && isEncrypted(doc.apiSecret)) {
       try {
         doc.apiSecret = decrypt(doc.apiSecret);
       } catch (error) {
@@ -141,14 +141,14 @@ accountSchema.post('find', function (docs: any[]) {
 // Post-retrieval middleware: decrypt apiKey and apiSecret after findOne
 accountSchema.post('findOne', function (doc: any) {
   if (doc) {
-    if (doc.apiKey && doc.apiKey.includes(':')) {
+    if (doc.apiKey && isEncrypted(doc.apiKey)) {
       try {
         doc.apiKey = decrypt(doc.apiKey);
       } catch (error) {
         console.error('Failed to decrypt apiKey:', error);
       }
     }
-    if (doc.apiSecret && doc.apiSecret.includes(':')) {
+    if (doc.apiSecret && isEncrypted(doc.apiSecret)) {
       try {
         doc.apiSecret = decrypt(doc.apiSecret);
       } catch (error) {
@@ -161,14 +161,14 @@ accountSchema.post('findOne', function (doc: any) {
 // Post-retrieval middleware: decrypt apiKey and apiSecret after findOneAndUpdate
 accountSchema.post('findOneAndUpdate', function (doc: any) {
   if (doc) {
-    if (doc.apiKey && doc.apiKey.includes(':')) {
+    if (doc.apiKey && isEncrypted(doc.apiKey)) {
       try {
         doc.apiKey = decrypt(doc.apiKey);
       } catch (error) {
         console.error('Failed to decrypt apiKey:', error);
       }
     }
-    if (doc.apiSecret && doc.apiSecret.includes(':')) {
+    if (doc.apiSecret && isEncrypted(doc.apiSecret)) {
       try {
         doc.apiSecret = decrypt(doc.apiSecret);
       } catch (error) {

@@ -1,8 +1,9 @@
-import { Router, Request, Response } from "express";
+import { Router, Request, RequestHandler, Response } from "express";
 import axios from "axios";
 import * as zlib from "zlib";
 import { promisify } from "util";
 import { requireAuth } from "../lib/auth-middleware";
+import { createRateLimiter } from "../lib/rate-limiter";
 import { BinanceService } from "../lib/binance-service";
 
 const gunzip = promisify(zlib.gunzip);
@@ -11,7 +12,13 @@ const router: Router = Router();
 // Symbol search proxies large upstream payloads (Binance exchangeInfo, multi-MB Upstox
 // instrument files). Requiring auth stops anonymous callers using us to hammer those APIs
 // and get the server IP rate-limited/banned, which would also break trading (TA-070).
+export const searchRateLimiter: RequestHandler = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+});
+
 router.use(requireAuth);
+router.use(searchRateLimiter);
 
 interface BinanceSymbolInfo {
   symbol: string;

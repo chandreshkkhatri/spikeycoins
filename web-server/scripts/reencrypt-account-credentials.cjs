@@ -1,25 +1,31 @@
 #!/usr/bin/env node
 /**
- * Re-encrypt broker credentials that were stored in plaintext.
+ * Re-encrypt broker credentials that are plaintext, legacy AES-256-CBC, or
+ * encrypted under an old key (e.g. rotating off the committed fallback key).
  *
- * Before the fix in "encrypt account credentials on every update path", editing an account's
- * apiKey/apiSecret via PUT/PATCH /api/accounts/:id stored them unencrypted. This script finds
- * those rows by reading the raw collection (bypassing the model's decrypt-on-read hooks) and
- * encrypts only plaintext values with the application's own encrypt().
+ * Reads the raw `accounts` collection (bypassing the model's decrypt-on-read hooks)
+ * and writes AES-256-GCM ciphertexts using the application's encrypt() / decrypt().
  *
  * Usage (from web-server/, after `pnpm build` so dist/ is current):
  *   node scripts/reencrypt-account-credentials.cjs            # dry run: report only
  *   node scripts/reencrypt-account-credentials.cjs --apply    # write changes
  *
- * Requires the same MONGODB_URI and ENCRYPTION_KEY as the server (read from .env).
+ * Environment:
+ *   MONGODB_URI         Required
+ *   ENCRYPTION_KEY      Target key (required for --apply)
+ *   OLD_ENCRYPTION_KEY  Optional source key when rotating from a previous key
+ *                       (e.g. "default-unsafe-key-change-in-production")
  */
 require("dotenv").config();
 const mongoose = require("mongoose");
-const { encrypt } = require("../dist/lib/encryption");
+const {
+  encrypt,
+  decrypt,
+  isEncrypted,
+  isGcmEncrypted,
+} = require("../dist/lib/encryption");
 
 const FIELDS = ["apiKey", "apiSecret"];
-// encrypt() output: 32-hex IV, colon, hex ciphertext
-const isEncrypted = (v) => typeof v === "string" && /^[0-9a-f]{32}:[0-9a-f]+$/.test(v);
 
 async function main() {
   const apply = process.argv.includes("--apply");
@@ -30,7 +36,7 @@ async function main() {
     if (apply) throw new Error("Refusing to --apply without ENCRYPTION_KEY");
   }
 
-  // Same database selection as the server (DatabaseConnection): optional DATABASE_NAME
+  const oldKey = process.env.OLD_ENCRYPTION_KEY;
   const dbName = process.env.DATABASE_NAME;
   await mongoose.connect(uri, dbName ? { dbName } : {});
   const accounts = mongoose.connection.db.collection("accounts");
@@ -42,14 +48,26 @@ async function main() {
   let affected = 0;
   for await (const doc of cursor) {
     const set = {};
+    const reasons = [];
     for (const f of FIELDS) {
-      if (typeof doc[f] === "string" && doc[f] && !isEncrypted(doc[f])) set[f] = encrypt(doc[f]);
+      const val = doc[f];
+      if (typeof val !== "string" || !val) continue;
+
+      if (!isEncrypted(val)) {
+        set[f] = encrypt(val);
+        reasons.push(`${f}:plaintext->gcm`);
+      } else if (!isGcmEncrypted(val) || oldKey) {
+        const plaintext = oldKey ? decrypt(val, oldKey) : decrypt(val);
+        set[f] = encrypt(plaintext);
+        reasons.push(`${f}:${isGcmEncrypted(val) ? "rotate" : "cbc->gcm"}`);
+      }
     }
-    const fields = Object.keys(set);
-    if (fields.length === 0) continue;
+    if (Object.keys(set).length === 0) continue;
     affected++;
     // Never log credential values
-    console.log(`${apply ? "Encrypting" : "Would encrypt"} ${fields.join(", ")} for account ${doc._id} (${doc.accountName ?? "?"})`);
+    console.log(
+      `${apply ? "Re-encrypting" : "Would re-encrypt"} [${reasons.join(", ")}] for account ${doc._id} (${doc.accountName ?? "?"})`,
+    );
     if (apply) await accounts.updateOne({ _id: doc._id }, { $set: set });
   }
 

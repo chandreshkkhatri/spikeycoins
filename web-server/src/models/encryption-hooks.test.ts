@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import mongoose from "mongoose";
 import Account from "./account";
 import AppConfig from "./app-config";
-import { decrypt } from "../lib/encryption";
+import { decrypt, isGcmEncrypted } from "../lib/encryption";
 
 /**
  * The account / app-config pre hooks encrypt broker credentials before they reach MongoDB.
@@ -26,7 +26,7 @@ describe("credential encryption hooks", () => {
   // that breaks (e.g. calling a removed `next()` on Mongoose 9) fails differently.
   const NO_CONNECTION = /before initial connection/;
 
-  const isCiphertext = (v: unknown) => typeof v === "string" && /^[0-9a-f]{32}:[0-9a-f]+$/.test(v);
+  const isCiphertext = (v: unknown) => typeof v === "string" && isGcmEncrypted(v);
 
   it("encrypts apiKey/apiSecret on save", async () => {
     const doc = new Account({
