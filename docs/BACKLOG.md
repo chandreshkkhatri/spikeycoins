@@ -13,7 +13,7 @@ priority or imply that the live-order journey is release-ready.
 | ID | Category | Task Description | Target Component | Status |
 |---|---|---|---|---|
 | **BG-001** | Security | Encrypt all stored API keys & secrets in MongoDB. Implemented with AES-256-CBC (no auth tag); a November 2026 fix covers update paths too. GCM migration: BG-043. | `web-server` / Database | ✅ Done |
-| **BG-002** | Execution | Implement server-side tracking of Trailing Stop Loss logic. | `web-server` / `lib` | 🟥 To Do |
+| **BG-002** | Execution | Trailing Stop Loss support: wire native `TRAILING_STOP_MARKET` (`POST /fapi/v1/algoOrder`, `callbackRate` / `activationPrice`) for Binance USD-M Futures; custom server-side tracking only needed for Spot/Upstox or rule-based trailing. | `web-server` / `ui` | 🟥 To Do |
 | **BG-003** | Execution | Build external webhook trade execution endpoint (for TradingView alerts integration). | `web-server` / `routes` | 🟥 To Do |
 | **BG-004** | UI/UX | Persist user sorting preferences in the Screener across browser refreshes. | `ui` / Screener | 🟥 To Do |
 | **BG-005** | Performance| Implement connection heartbeat monitoring for Upstox WebSocket streams. | `web-server` / WebSocket | 🟥 To Do |

@@ -64,6 +64,8 @@ export class BinanceClientBase {
     "/fapi/v1/order": 1,
     "/api/v3/order": 1,
     "/fapi/v1/algoOrder": 1,
+    "/fapi/v1/openAlgoOrders": 1,
+    "/fapi/v1/algoOpenOrders": 1,
     "/fapi/v1/allOpenOrders": 1,
   };
 

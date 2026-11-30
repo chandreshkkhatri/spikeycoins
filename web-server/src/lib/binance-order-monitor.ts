@@ -62,6 +62,26 @@ interface OrderTradeUpdate {
   };
 }
 
+interface AlgoUpdate {
+  e: "ALGO_UPDATE";
+  E: number;
+  T: number;
+  o: {
+    s: string; // Symbol
+    algoId: number;
+    c?: string; // Client algo order ID
+    S: string; // Side
+    o: string; // Order type (STOP_MARKET, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET, etc.)
+    X: string; // Algo status: NEW, CANCELED, TRIGGERING, TRIGGERED, FINISHED, REJECTED
+    q?: string;
+    p?: string;
+    sp?: string;
+    R?: boolean; // reduceOnly
+    cp?: boolean; // closePosition
+    rm?: string; // Reject reason
+  };
+}
+
 interface AccountUpdate {
   e: "ACCOUNT_UPDATE";
   E: number; // Event time
@@ -283,9 +303,11 @@ class BinanceOrderMonitor {
     try {
       const data = JSON.parse(rawData);
 
-      // Handle ORDER_TRADE_UPDATE events
+      // Handle ORDER_TRADE_UPDATE, ALGO_UPDATE, and ACCOUNT_UPDATE events
       if (data.e === "ORDER_TRADE_UPDATE") {
         this.handleOrderUpdate(conn, data as OrderTradeUpdate);
+      } else if (data.e === "ALGO_UPDATE") {
+        this.handleAlgoUpdate(conn, data as AlgoUpdate);
       } else if (data.e === "ACCOUNT_UPDATE") {
         this.handleAccountUpdate(conn, data as AccountUpdate);
       }
@@ -386,6 +408,36 @@ class BinanceOrderMonitor {
 
     // Cancel the other SL/TP order for this symbol
     await this.cancelRemainingSlTp(conn, symbol, orderType);
+  }
+
+  /**
+   * Handle ALGO_UPDATE event from Binance Futures Algo Service.
+   * Conditional orders (STOP_MARKET, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET) emit
+   * ALGO_UPDATE for lifecycle changes; triggered orders still emit ORDER_TRADE_UPDATE on fill.
+   */
+  private async handleAlgoUpdate(
+    conn: AccountConnection,
+    event: AlgoUpdate,
+  ): Promise<void> {
+    const order = event.o;
+    const symbol = order.s;
+
+    if (order.X === "REJECTED") {
+      console.warn(
+        `[OrderMonitor] Algo order REJECTED for ${symbol} (${order.o}, algoId=${order.algoId}) on account ${conn.accountId}: ${order.rm || "unknown reason"}`,
+      );
+      return;
+    }
+
+    if (order.X === "CANCELED") {
+      const isProtective = order.R === true || order.cp === true;
+      if (!isProtective) {
+        console.log(
+          `[OrderMonitor] Entry algo order CANCELED for ${symbol} on account ${conn.accountId}. Triggering cleanup...`,
+        );
+        await this.cleanupOrdersForSymbol(conn, symbol);
+      }
+    }
   }
 
   /**

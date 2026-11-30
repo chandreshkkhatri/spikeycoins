@@ -282,7 +282,7 @@ export class BinanceFuturesService {
   }
 
   /**
-   * Place Futures Algo Order (for conditional orders like STOP_MARKET, TAKE_PROFIT_MARKET)
+   * Place Futures Algo Order (for conditional orders like STOP_MARKET, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET)
    */
   async placeFuturesAlgoOrder(params: {
     symbol: string;
@@ -296,21 +296,40 @@ export class BinanceFuturesService {
       | "TRAILING_STOP_MARKET";
     quantity?: number;
     price?: number;
-    triggerPrice: number;
+    triggerPrice?: number;
+    callbackRate?: number;
+    activationPrice?: number;
     timeInForce?: "GTC" | "IOC" | "FOK";
     reduceOnly?: boolean;
     closePosition?: boolean;
     workingType?: "MARK_PRICE" | "CONTRACT_PRICE";
     priceProtect?: boolean;
   }) {
+    if (params.type === "TRAILING_STOP_MARKET") {
+      if (params.callbackRate === undefined) {
+        throw new Error("callbackRate is required for TRAILING_STOP_MARKET algo orders");
+      }
+    } else if (params.triggerPrice === undefined) {
+      throw new Error(`triggerPrice is required for ${params.type} algo orders`);
+    }
+
     try {
       const apiParams: Record<string, unknown> = {
         algoType: "CONDITIONAL",
         symbol: params.symbol,
         side: params.side,
         type: params.type,
-        triggerPrice: params.triggerPrice,
       };
+
+      if (params.triggerPrice !== undefined) {
+        apiParams.triggerPrice = params.triggerPrice;
+      }
+      if (params.callbackRate !== undefined) {
+        apiParams.callbackRate = params.callbackRate;
+      }
+      if (params.activationPrice !== undefined) {
+        apiParams.activationPrice = params.activationPrice;
+      }
 
       if (params.positionSide) {
         apiParams.positionSide = params.positionSide;
@@ -455,12 +474,32 @@ export class BinanceFuturesService {
   }
 
   /**
-   * Cancel all open Futures orders for a symbol
+   * Cancel all open Futures orders (both regular and conditional algo orders) for a symbol
    */
   async cancelAllFuturesOrders(symbol: string) {
     try {
-      const response = await BinanceClientBase.scheduleRequest(() => this.client.futuresClient.delete(`/fapi/v1/allOpenOrders?${this.client.signRequest({ symbol })}`), "/fapi/v1/allOpenOrders");
-      return response.data;
+      const [regularRes, algoRes] = await Promise.allSettled([
+        BinanceClientBase.scheduleRequest(
+          () => this.client.futuresClient.delete(`/fapi/v1/allOpenOrders?${this.client.signRequest({ symbol })}`),
+          "/fapi/v1/allOpenOrders",
+        ),
+        BinanceClientBase.scheduleRequest(
+          () => this.client.futuresClient.delete(`/fapi/v1/algoOpenOrders?${this.client.signRequest({ symbol })}`),
+          "/fapi/v1/algoOpenOrders",
+        ),
+      ]);
+
+      if (regularRes.status === "rejected" && algoRes.status === "rejected") {
+        throw regularRes.reason;
+      }
+      if (algoRes.status === "rejected") {
+        console.warn("Binance Futures algoOpenOrders cancel failed:", algoRes.reason);
+      }
+
+      return {
+        regular: regularRes.status === "fulfilled" ? regularRes.value.data : null,
+        algo: algoRes.status === "fulfilled" ? algoRes.value.data : null,
+      };
     } catch (err: unknown) {
       const error = err as { response?: { data?: { msg?: string } }; message?: string };
       console.error(
